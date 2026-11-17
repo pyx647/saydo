@@ -292,14 +292,14 @@ function ConvoBar() {
     <div className="convo-bar">
       <div className="convo-list">
         {others.map((c) => (
-          <button key={c.id} className="convo-chip" title={`切换到：${c.title}（${c.app || "任务"}）`} onClick={() => api.convoResume(c.id).catch(() => {})}>
+          <button key={c.id} className="convo-chip" onClick={() => api.convoResume(c.id).catch(() => {})}>
             <span className="convo-dot" />{c.title}
           </button>
         ))}
         {others.length === 0 && <span className="convo-hint">按住热键继续这段对话</span>}
       </div>
       {cur && (
-        <button className="convo-end" title="结束这段对话（以后可在 设置 → 对话 里重新打开）" onClick={() => api.convoClose(cur.id)}>
+        <button className="convo-end" onClick={() => api.convoClose(cur.id)}>
           <X size={12} />结束对话
         </button>
       )}
