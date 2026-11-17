@@ -29,6 +29,8 @@ pub struct Session {
     /// 前台 Office 文档的描述（按下热键时并行取好）
     pub doc: Mutex<Option<String>>,
     pub doc_ready: AtomicBool,
+    /// 这一轮属于哪段对话（见 convo.rs）；追问沿用上一轮的，新任务开新的
+    pub convo: AtomicU64,
 }
 
 static CUR: OnceLock<Mutex<Option<Arc<Session>>>> = OnceLock::new();
@@ -46,14 +48,52 @@ pub fn set_run_pid(pid: u32) {
     RUN_PID.store(pid, Ordering::SeqCst);
 }
 
+/// 当前正在聊的是哪段对话（没有则 0）
+pub fn current_convo() -> u64 {
+    cur().lock().unwrap().as_ref().map(|s| s.convo.load(Ordering::SeqCst)).unwrap_or(0)
+}
+
+/// 结束当前对话：丢掉当前会话（下次按热键就是全新的对话，不会再带上它的上下文）
+pub fn end_current(app: &AppHandle) {
+    cancel_current(app);
+    *cur().lock().unwrap() = None;
+}
+
+/// 切到（或请回）某段对话：把它最近一轮的结果显示在面板上，并把它设成当前会话——
+/// 之后按热键说话 / 打字就是接着这段聊。原来的前台程序和选区不再保留（切回来的对话不再碰原来的选中内容）。
+pub fn resume(app: &AppHandle, c: &crate::convo::Convo) {
+    cancel_current(app);
+    let cursor = capture::cursor_xy();
+    let s = Arc::new(Session {
+        id: 0,
+        fg: FgInfo::default(),
+        cursor,
+        sel: Mutex::new(Selection::None),
+        ready: AtomicBool::new(true),
+        rec: Mutex::new(None),
+        last: Mutex::new(Some((c.said.clone(), c.text.clone()))),
+        screen: AtomicBool::new(false),
+        shot: Mutex::new(None),
+        shot_ready: AtomicBool::new(true),
+        doc: Mutex::new(None),
+        doc_ready: AtomicBool::new(true),
+        convo: AtomicU64::new(c.id),
+    });
+    *cur().lock().unwrap() = Some(s);
+    if !ui::panel_visible(app) {
+        ui::show_panel_at(app, cursor);
+    }
+    ui::interactive(app, true);
+    ui::emit(app, json!({ "phase": "resume", "said": c.said, "text": c.text, "backend": config::get().backend }));
+}
+
 /// 取消当前进行中的一切：agent 子进程、等待中的提问、录音
 pub fn cancel_current(_app: &AppHandle) {
     run_cancel().lock().unwrap().store(true, Ordering::SeqCst);
     ui::cancel_asks();
     let pid = RUN_PID.swap(0, Ordering::SeqCst);
     if pid != 0 {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(0x0800_0000).output();
+        crate::proc::kill_tree(pid);
     }
     if let Some(s) = cur().lock().unwrap().as_ref() {
         s.rec.lock().unwrap().take(); // 丢弃录音器 → 线程结束
@@ -122,6 +162,10 @@ fn caption_loop(app: AppHandle, s: Arc<Session>) {
         if pcm.len() > 16000 * 20 {
             pcm = pcm[pcm.len() - 16000 * 20..].to_vec();
         }
+        // 静音喂给模型会"幻听"出一个不相干的字（比如韩语的"그"），直接跳过
+        if audio::is_silent(&pcm) {
+            continue;
+        }
         audio::normalize(&mut pcm);
         if let Ok(t) = stt::transcribe(&app, &pcm, stt::lang_id(&cfg.lang)) {
             let t = t.trim();
@@ -137,13 +181,19 @@ fn caption_loop(app: AppHandle, s: Arc<Session>) {
 
 pub fn on_down(app: AppHandle) {
     let seq = PRESS_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    // 按下的瞬间面板是不是正显示着上一轮的结果（要在任何取消 / 隐藏动作之前判断）
+    let result_up = ui::result_showing();
     std::thread::spawn(move || {
         cancel_current(&app);
         let fg = capture::foreground();
         let cursor = capture::cursor_xy();
         let prev = cur().lock().unwrap().clone();
-        // 前台就是 SayDo 自己的弹窗 → 这是在对上一轮结果"追问"：沿用上一轮的上下文，不再抓选区
-        let from_self = fg.pid == std::process::id();
+        // 追问 = 对上一轮结果接着说：沿用上一轮的上下文，不再抓选区。两种情况：
+        //  1. 前台就是 SayDo 自己的弹窗（用户点过它）；
+        //  2. 结果卡还开着（面板不抢焦点，前台仍是原来的程序）且上一轮有结果 → 直接按热键就接着聊，不用先点它。
+        // 结果卡已经关掉就是新对话。
+        let has_prev_answer = prev.as_ref().map(|p| p.last.lock().unwrap().is_some()).unwrap_or(false);
+        let from_self = fg.pid == std::process::id() || (result_up && has_prev_answer);
         let (fg, sel, ready) = match (&prev, from_self) {
             (Some(p), true) => (p.fg.clone(), p.sel.lock().unwrap().clone(), true),
             _ => (fg, Selection::None, false),
@@ -161,6 +211,7 @@ pub fn on_down(app: AppHandle) {
             shot_ready: AtomicBool::new(false),
             doc: Mutex::new(None),
             doc_ready: AtomicBool::new(false),
+            convo: AtomicU64::new(prev.as_ref().filter(|_| from_self).map(|p| p.convo.load(Ordering::SeqCst)).filter(|c| *c != 0).unwrap_or_else(crate::convo::new_id)),
         });
         *cur().lock().unwrap() = Some(s.clone());
         tools::reset_allow();
@@ -169,9 +220,9 @@ pub fn on_down(app: AppHandle) {
             *s.doc.lock().unwrap() = prev.as_ref().and_then(|p| p.doc.lock().unwrap().clone());
             s.doc_ready.store(true, Ordering::SeqCst);
         } else {
-            let (s6, exe, title) = (s.clone(), s.fg.exe.clone(), s.fg.title.clone());
+            let s6 = s.clone();
             std::thread::spawn(move || {
-                *s6.doc.lock().unwrap() = capture::office_context(&exe, &title);
+                *s6.doc.lock().unwrap() = capture::office_context(&s6.fg);
                 s6.doc_ready.store(true, Ordering::SeqCst);
             });
         }
@@ -228,7 +279,7 @@ pub fn on_down(app: AppHandle) {
         }
         ui::interactive(&app, false);
         let pending = ui::CtxView { kind: "pending".into(), label: "正在读取选中内容…".into(), app: s.fg.exe.clone(), title: s.fg.title.clone(), ..Default::default() };
-        ui::emit(&app, json!({ "phase": "listening", "ctx": if from_self { ui::ctx_view(&s.fg, &s.sel.lock().unwrap(), false) } else { pending } }));
+        ui::emit(&app, json!({ "phase": "listening", "followUp": from_self, "ctx": if from_self { ui::ctx_view(&s.fg, &s.sel.lock().unwrap(), false) } else { pending } }));
 
         if !from_self {
             let sel = capture::grab_selection(&s.fg);
@@ -280,6 +331,18 @@ pub fn on_up(app: AppHandle) {
             return;
         }
 
+        if audio::is_silent(&pcm) {
+            crate::log::log(&format!("session {}: audio is pure silence (no mic permission?)", s.id));
+            ui::emit_error(
+                &app,
+                if cfg!(target_os = "macos") {
+                    "没有录到任何声音：请在 系统设置 → 隐私与安全性 → 麦克风 里允许 SayDo，并确认输入设备没有静音"
+                } else {
+                    "没有录到任何声音：请检查麦克风权限，并确认输入设备没有静音"
+                },
+            );
+            return;
+        }
         ui::emit(&app, json!({ "phase": "transcribing" }));
         audio::normalize(&mut pcm);
         let r = if cfg.stt_engine == "cloud" {
@@ -339,6 +402,7 @@ pub fn panel_submit(app: AppHandle, text: String) {
                 shot_ready: AtomicBool::new(true),
                 doc: Mutex::new(None),
                 doc_ready: AtomicBool::new(true),
+                convo: AtomicU64::new(crate::convo::new_id()),
             });
             *cur().lock().unwrap() = Some(s.clone());
             s
@@ -387,6 +451,17 @@ fn run_instruction(app: &AppHandle, s: Arc<Session>, text: String) {
     let saved: Option<PathBuf> = s.shot.lock().unwrap().clone().filter(|p| p.exists());
     let mut shot_saved = saved.clone();
     if router::is_screen_intent(&text) {
+        // macOS 没有「屏幕录制」权限时，截到的只有桌面壁纸或空白：直接说清楚，别让 Agent 对着一张空图瞎答
+        #[cfg(target_os = "macos")]
+        {
+            if !crate::mac::screen_capture_allowed() {
+                crate::mac::request_screen_capture();
+                return ui::emit_error(
+                    app,
+                    "SayDo 没有「屏幕录制」权限，截不到屏幕内容：请在 系统设置 → 隐私与安全性 → 屏幕录制 里打开 SayDo，然后退出并重新打开 SayDo",
+                );
+            }
+        }
         ui::emit(app, json!({ "phase": "working", "steps": ["读取当前屏幕…"], "stepCount": 1, "text": "", "elapsed": 0 }));
         let mut got = saved.clone();
         if got.is_none() {
@@ -458,6 +533,7 @@ fn run_instruction(app: &AppHandle, s: Arc<Session>, text: String) {
     match res {
         Ok(out) => {
             *s.last.lock().unwrap() = Some((text.clone(), out.text.clone()));
+            crate::convo::record(app, s.convo.load(Ordering::SeqCst), &s.fg.exe, &text, &out.text);
             history::push(app, history::Entry { ts: history::now(), instruction: text.clone(), result: out.text.clone(), backend: cfg.backend.clone(), context: ctx_label, files: out.files.clone(), ok: true });
             if !ui::panel_visible(app) {
                 ui::show_panel_at(app, s.cursor);

@@ -5,7 +5,7 @@ import {
   Maximize2, MonitorUp, Presentation, Replace, ScanText, ShieldQuestion, Sparkles, TriangleAlert, X,
 } from "lucide-react";
 import { listenSync } from "../lib/transport";
-import { api, BACKEND_NAMES, fmtSize, type CtxView, type FileView, type PanelState } from "../lib/api";
+import { api, BACKEND_NAMES, fmtSize, type ConvoList, type CtxView, type FileView, type PanelState } from "../lib/api";
 
 type AskSpec = Extract<PanelState, { phase: "ask" }>;
 type UserMsg = { id: number; role: "user"; text: string };
@@ -77,6 +77,12 @@ function reduce(st: St, s: Act): St {
       return { ...st, view: "error", msgs, nid };
     case "input":
       return { ...st, view: "input", expanded: true, ctx: s.ctx, msgs: s.hasPrev ? msgs : [], hasPrev: s.hasPrev };
+    case "resume": {
+      // 切回某段对话：只显示它最近一轮（你说的话 + 回答），之后按热键就是接着聊
+      const um: UserMsg = { id: nid++, role: "user", text: s.said };
+      const am: AsstMsg = { ...newAsst(nid++), status: "done", text: s.text, backend: s.backend };
+      return { ...st, view: "result", expanded: false, said: s.said, caption: s.said, msgs: [um, am], nid, hasPrev: true };
+    }
     case "idle":
       return { ...st, view: "hidden" };
   }
@@ -101,6 +107,13 @@ export default function Panel() {
     const un = [
       listenSync<PanelState>("panel-state", (e) => {
         if (e.payload.phase === "listening") setLevels(Array(WAVE_N).fill(0.05));
+        // 新一轮开始 / 面板收起时清掉"悬停"状态。窗口被隐藏、或程序不在前台（菜单栏程序大多时候都是）时，
+        // 系统不会再发"指针离开"事件，悬停会一直卡在 true，执行中就永远展开成进度条、变不成小球。
+        if (e.payload.phase === "listening" || e.payload.phase === "heard" || e.payload.phase === "idle") {
+          window.clearTimeout(leaveTimer.current);
+          hoverRef.current = false;
+          setHover(false);
+        }
         dispatch(e.payload);
       }),
       listenSync<number>("audio-level", (e) => setLevels((l) => [...l.slice(1), Math.max(0.05, e.payload)])),
@@ -167,6 +180,29 @@ export default function Panel() {
     return () => clearInterval(t);
   }, [autoCloses, st.msgs, autoClose]);
 
+  // 执行中：悬停以"鼠标真实位置"为准（每 0.2 秒问一次后端），不再依赖会丢的指针进出事件。
+  // 进入窗口范围立刻展开；离开要连续两次（约 0.4 秒）才收回，避免边缘抖动。
+  useEffect(() => {
+    if (st.view !== "working") return;
+    let outside = 0;
+    let alive = true;
+    const t = setInterval(() => {
+      api.cursorInside().then((inside) => {
+        if (!alive) return;
+        if (inside) {
+          outside = 0;
+          window.clearTimeout(leaveTimer.current);
+          hoverRef.current = true;
+          setHover(true);
+        } else if (++outside >= 2) {
+          hoverRef.current = false;
+          setHover(false);
+        }
+      }).catch(() => {});
+    }, 200);
+    return () => { alive = false; clearInterval(t); };
+  }, [st.view]);
+
   const onMouseDown = (e: React.MouseEvent) => {
     const t = e.target as HTMLElement;
     if (e.button === 0 && t.closest("[data-drag]") && !t.closest("button,input,a")) api.drag();
@@ -175,7 +211,7 @@ export default function Panel() {
   const last = st.msgs[st.msgs.length - 1];
   const asst = last && last.role === "assistant" ? last : undefined;
   const pillKind: "listening" | "busy" | "working" | null =
-    st.view === "listening" ? "listening" : st.view === "transcribing" ? "busy" : st.view === "working" && !chat ? "working" : null;
+    st.view === "listening" ? "listening" : st.view === "transcribing" ? "busy" : st.view === "working" ? "working" : null;
   const handlers = {
     onPointerEnter: () => {
       window.clearTimeout(leaveTimer.current);
@@ -201,8 +237,16 @@ export default function Panel() {
     );
   }
   if (pillKind) {
+    // 追问时（结果卡还开着，直接按热键接着说）：上一轮的对话 / 结果继续留在上面，不收起；
+    // 只有"执行中"才缩成小球（上面已处理）
+    const keepPrev = st.hasPrev && pillKind !== "working" && !!asst && asst.status !== "working";
     return (
       <div ref={cardRef} className="stack" {...handlers}>
+        {keepPrev && (
+          <div data-part className="pwin" style={{ width: 340, ["--r" as string]: st.expanded ? "24px" : "20px" }}>
+            {st.expanded ? <Chat st={st} /> : asst!.status === "error" ? <ErrorCard msg={asst!.text} said={st.said} /> : <ResultCard m={asst!} said={st.said} onExpand={() => dispatch({ phase: "__expand" })} />}
+          </div>
+        )}
         {pillKind === "working" ? (
           <ProgressBubble said={st.said} asst={asst} />
         ) : (
@@ -223,7 +267,42 @@ export default function Panel() {
     <div ref={cardRef} className="stack" {...handlers}>
       <div data-part className="pwin" style={{ width: 340, ["--r" as string]: chat ? "24px" : "20px" }}>
         {body}
+        {(st.view === "result" || chat) && <ConvoBar key={st.nid} />}
       </div>
+    </div>
+  );
+}
+
+// ───────────────────────── 对话切换条：切到别的对话 / 结束当前对话 ─────────────────────────
+
+/** 结果卡 / 聊天窗底部的一行：其它还开着的对话（点一下切过去）+ "结束对话"。
+ *  结束 = 这段任务彻底完事：从这里消失，面板收起；以后在 设置 → 对话 里还能请回来。 */
+function ConvoBar() {
+  const [data, setData] = useState<ConvoList | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.convoList().then((d) => alive && setData(d)).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  if (!data) return null;
+  const cur = data.items.find((c) => c.id === data.current && !c.closed);
+  const others = data.items.filter((c) => !c.closed && c.id !== data.current).slice(0, 8);
+  if (!cur && others.length === 0) return null;
+  return (
+    <div className="convo-bar">
+      <div className="convo-list">
+        {others.map((c) => (
+          <button key={c.id} className="convo-chip" title={`切换到：${c.title}（${c.app || "任务"}）`} onClick={() => api.convoResume(c.id).catch(() => {})}>
+            <span className="convo-dot" />{c.title}
+          </button>
+        ))}
+        {others.length === 0 && <span className="convo-hint">按住热键继续这段对话</span>}
+      </div>
+      {cur && (
+        <button className="convo-end" title="结束这段对话（以后可在 设置 → 对话 里重新打开）" onClick={() => api.convoClose(cur.id)}>
+          <X size={12} />结束对话
+        </button>
+      )}
     </div>
   );
 }

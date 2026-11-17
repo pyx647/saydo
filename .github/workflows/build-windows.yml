@@ -3,7 +3,7 @@ name: Build Windows
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, macos]
 
 jobs:
   windows:
@@ -31,7 +31,8 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # ort-sys 的构建脚本会把 DirectML.dll 链接到"构建目录往上三级"的 deps/ 和 examples/ 里。
-      # 新版 cargo 的构建目录多了一层，那里没有这两个子目录，冷缓存时脚本会崩。两种布局的目录都先建好。
+      # 新版 cargo 的构建目录多了一层（build/<包名>/<hash>/out），往上三级变成了 target/<profile>/build，
+      # 那里没有这两个子目录，脚本会直接崩（有缓存时不重跑脚本所以看不出来）。两种布局的目录都先建好。
       - name: Prepare target dirs
         shell: bash
         run: mkdir -p src-tauri/target/{debug,release}/{deps,examples} src-tauri/target/{debug,release}/build/{deps,examples}

@@ -5,8 +5,8 @@
 use crate::capture::Selection;
 
 const SCREEN_WORDS: &[&str] = &[
-    "当前页面", "这个页面", "本页", "这一页", "当前界面", "这个界面", "屏幕", "截图", "截屏", "当前窗口", "这个窗口", "当前网页", "这个网页", "网页上", "页面上", "界面上", "画面",
-    "this page", "current page", "the page", "on screen", "on the screen", "on my screen", "screenshot", "this screen", "this window", "current window", "this tab",
+    "当前页面", "这个页面", "本页", "这一页", "当前界面", "这个界面", "屏幕", "截图", "截屏", "当前窗口", "这个窗口", "当前网页", "这个网页", "网页上", "页面上", "界面上", "画面", "壁纸", "桌面背景",
+    "this page", "current page", "the page", "on screen", "on the screen", "on my screen", "screenshot", "this screen", "this window", "current window", "this tab", "wallpaper",
     "화면", "이 페이지", "현재 페이지", "스크린샷", "이 창",
 ];
 
@@ -19,7 +19,7 @@ const MOVE_WORDS: &[&str] = &[
     "移动到", "移到", "挪到", "搬到", "放到", "放进", "存到", "保存到", "复制到", "拷贝到", "拷到", "另存到", "归档到", "移动", "挪动", "move to", "move it", "move this", "copy to", "copy it", "copy this",
     "save to", "save it", "put it", "이동", "옮겨", "복사",
 ];
-const KNOWN_PLACES: &[&str] = &["桌面", "下载", "文档", "图片", "视频", "音乐", "desktop", "downloads", "documents", "pictures", "videos", "바탕화면", "다운로드", "문서"];
+const KNOWN_PLACES: &[&str] = &["桌面", "下载", "文档", "图片", "视频", "音乐", "desktop", "downloads", "documents", "pictures", "videos", "movies", "影片", "바탕화면", "다운로드", "문서"];
 
 pub fn needs_folder(cmd: &str, sel: &Selection) -> bool {
     if !matches!(sel, Selection::Files(_)) {
@@ -30,7 +30,7 @@ pub fn needs_folder(cmd: &str, sel: &Selection) -> bool {
         return false;
     }
     // 已经说清楚目标（盘符路径 / 常见位置）就不用再问
-    let has_path = c.contains(":\\") || c.contains(":/") || c.contains("\\\\");
+    let has_path = c.contains(":\\") || c.contains(":/") || c.contains("\\\\") || c.contains("~/") || c.contains("/users/") || c.contains("/volumes/");
     let has_place = KNOWN_PLACES.iter().any(|p| c.contains(p));
     !(has_path || has_place)
 }
@@ -42,6 +42,7 @@ mod tests {
     fn screen() {
         assert!(is_screen_intent("帮我看一下当前页面怎么回事"));
         assert!(is_screen_intent("What's on my screen"));
+        assert!(is_screen_intent("看看我的壁纸是哪个城市"));
         assert!(!is_screen_intent("把这个文件转成PDF"));
     }
     #[test]
