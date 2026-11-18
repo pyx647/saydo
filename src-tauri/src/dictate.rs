@@ -310,7 +310,7 @@ fn fix(cfg: &config::Config, raw: &str, exe: &str, title: &str) -> Result<String
             "messages": [ { "role": "system", "content": FIX_SYSTEM }, { "role": "user", "content": user } ],
         });
         if with_effort {
-            body["reasoning_effort"] = json!("minimal"); // 校正不需要"思考"，越快越好
+            body["reasoning_effort"] = json!("none"); // 校正不需要"思考"，越快越好（gpt-6-luna 只认 none/low/medium/high/xhigh，不认 minimal；不认该参数的模型会 400 后自动退回不带）
         }
         client
             .post(&url)
