@@ -154,9 +154,13 @@ fn snooze(app: &AppHandle, id: &str, minutes: i64) {
 
 #[cfg(windows)]
 fn beep() {
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBeep, MB_ICONASTERISK};
+    // user32 的 MessageBeep：windows crate 的这个版本没把它放在已启用的模块里，直接声明
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBeep(utype: u32) -> i32;
+    }
     unsafe {
-        let _ = MessageBeep(MB_ICONASTERISK);
+        MessageBeep(0x40); // MB_ICONASTERISK：系统「信息」提示音
     }
 }
 #[cfg(not(windows))]
