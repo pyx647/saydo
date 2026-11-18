@@ -193,8 +193,20 @@ function Dictate({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => v
             <Field label="API Key（留空 = 借用「后端 → OpenAI」或云端语音里已经填的）">
               <input className="s-input" type="password" autoComplete="off" value={api2.apiKey} onChange={(e) => patch({ dictFixApi: { ...api2, apiKey: e.target.value } })} placeholder="sk-…" />
             </Field>
-            <Field label="模型（默认 gpt-6-luna；接口报「模型不存在」就改成你账号里有的便宜小模型）">
+            <Field label="模型（校正时自动关掉「推理」，越快越好；接口报「模型不存在」就改成你账号里有的小模型）">
               <input className="s-input" value={api2.model} onChange={(e) => patch({ dictFixApi: { ...api2, model: e.target.value } })} />
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                {[
+                  { m: "gpt-6-luna", note: "默认，最快最便宜" },
+                  { m: "gpt-5.6-terra", note: "Terra，更稳" },
+                  { m: "gpt-6.1-terra", note: "Terra 新版" },
+                ].map(({ m, note }) => (
+                  <button key={m} className="s-btn" onClick={() => patch({ dictFixApi: { ...api2, model: m } })}
+                    style={api2.model === m ? { borderColor: "var(--accent)", color: "var(--accent)" } : undefined}>
+                    {m} · {note}
+                  </button>
+                ))}
+              </div>
             </Field>
             <Field label="Base URL（OpenAI 兼容接口）">
               <input className="s-input" value={api2.baseUrl} onChange={(e) => patch({ dictFixApi: { ...api2, baseUrl: e.target.value } })} />
