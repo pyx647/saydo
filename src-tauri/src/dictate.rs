@@ -27,9 +27,40 @@ fn cur() -> &'static Mutex<Option<Arc<Dict>>> {
     CUR.get_or_init(|| Mutex::new(None))
 }
 static SEQ: AtomicU64 = AtomicU64::new(0);
+/// 面板现在是不是听写自己占着（值 = 占着它的那一次听写的编号，0 = 没有）。
+/// 以前用"面板可见就静默"判断，听写自己留在面板上的提示（比如"校正没成功"）会被下一次听写当成"别的任务在用"，
+/// 结果谁都不去收，面板就一直挂在那里。
+static OWN: AtomicU64 = AtomicU64::new(0);
+
+/// 说即办要用面板了：听写不再认为它是自己的
+pub fn release_panel() {
+    OWN.store(0, Ordering::SeqCst);
+}
+fn mine(d: &Dict) -> bool {
+    !d.silent && OWN.load(Ordering::SeqCst) == d.id
+}
+/// 听写用完面板：还是自己占着就收起来（中间被下一次听写 / 说即办接管了就不要碰）
+fn give_back(app: &AppHandle, d: &Dict) {
+    if mine(d) {
+        OWN.store(0, Ordering::SeqCst);
+        ui::hide_panel(app);
+        ui::emit(app, json!({ "phase": "idle" }));
+    }
+}
+
+/// 给用户看一条提示（报错卡），几秒后自己收起；中间被下一次听写 / 说即办接管了就不收
+fn notice(app: &AppHandle, d: &Arc<Dict>, msg: &str) {
+    ui::emit_error(app, msg);
+    let (app2, d2) = (app.clone(), d.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(4000));
+        give_back(&app2, &d2);
+    });
+}
 
 /// Esc / 关闭按钮：放弃正在进行的听写（丢掉录音，已经在校正 / 粘贴的也不再粘）
 pub fn cancel() {
+    OWN.store(0, Ordering::SeqCst);
     if let Some(d) = cur().lock().unwrap().as_ref() {
         d.cancelled.store(true, Ordering::SeqCst);
         d.rec.lock().unwrap().take();
@@ -42,7 +73,11 @@ pub fn on_down(app: AppHandle) {
     let id = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         let fg = capture::foreground();
-        let silent = ui::panel_visible(&app);
+        // 面板开着、而且不是听写自己留下的 = 别的任务在用（说即办的进度 / 结果卡）：静默听写，不去动它
+        let silent = ui::panel_visible(&app) && OWN.load(Ordering::SeqCst) == 0;
+        if !silent {
+            OWN.store(id, Ordering::SeqCst);
+        }
         let d = Arc::new(Dict {
             id,
             hwnd: fg.hwnd,
@@ -64,6 +99,20 @@ pub fn on_down(app: AppHandle) {
             }
         }
         *cur().lock().unwrap() = Some(d.clone());
+        {
+            let cfg = config::get();
+            if cfg.dict_fix && !cfg.dict_fix_api_resolved().api_key.trim().is_empty() {
+                std::thread::spawn(move || {
+                    let api = config::get().dict_fix_api_resolved();
+                    let client = if config::get().dict_fix_insecure { crate::net::agent_insecure() } else { crate::net::agent() };
+                    let _ = client
+                        .get(&format!("{}/models", api.base_url.trim_end_matches('/')))
+                        .set("Authorization", &format!("Bearer {}", api.api_key.trim()))
+                        .timeout(Duration::from_secs(4))
+                        .call();
+                });
+            }
+        }
         let app2 = app.clone();
         std::thread::spawn(move || stt::preload(&app2)); // 趁用户说话的时间加载语音模型
         if !silent {
@@ -134,12 +183,7 @@ pub fn on_up(app: AppHandle) {
         let secs = pcm.len() as f32 / 16000.0;
         crate::log::log(&format!("dictate {}: recorder stopped, {secs:.1}s of audio", d.id));
         let cfg = config::get();
-        let finish_quiet = |app: &AppHandle| {
-            if !d.silent {
-                ui::hide_panel(app);
-                ui::emit(app, json!({ "phase": "idle" }));
-            }
-        };
+        let finish_quiet = |app: &AppHandle| give_back(app, &d);
 
         // 短按（<0.3s）：误触，什么都不做
         if pcm.len() < 16000 * 3 / 10 {
@@ -147,12 +191,12 @@ pub fn on_up(app: AppHandle) {
             return;
         }
         if audio::is_silent(&pcm) {
-            if !d.silent {
-                ui::emit_error(&app, "没有录到任何声音：请检查麦克风权限，并确认输入设备没有静音");
+            if mine(&d) {
+                notice(&app, &d, "没有录到任何声音：请检查麦克风权限，并确认输入设备没有静音");
             }
             return;
         }
-        if !d.silent {
+        if mine(&d) {
             ui::emit(&app, json!({ "phase": "transcribing" }));
         }
         audio::normalize(&mut pcm);
@@ -166,15 +210,15 @@ pub fn on_up(app: AppHandle) {
         let raw = match r {
             Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
             Ok(_) => {
-                if !d.silent {
-                    ui::emit_error(&app, "没听清，请再按住说一次");
+                if mine(&d) {
+                    notice(&app, &d, "没听清，请再按住说一次");
                 }
                 return;
             }
             Err(e) => {
                 crate::log::log(&format!("dictate {}: transcribe error: {e}", d.id));
-                if !d.silent {
-                    ui::emit_error(&app, &e);
+                if mine(&d) {
+                    notice(&app, &d, &e);
                 }
                 return;
             }
@@ -183,7 +227,7 @@ pub fn on_up(app: AppHandle) {
         if d.cancelled.load(Ordering::SeqCst) {
             return;
         }
-        if !d.silent {
+        if mine(&d) {
             ui::emit(&app, json!({ "phase": "caption", "text": &raw, "final": true }));
         }
 
@@ -191,7 +235,10 @@ pub fn on_up(app: AppHandle) {
         let mut fix_err: Option<String> = None;
         let (text, note) = if cfg.dict_fix && !cfg.dict_fix_api_resolved().api_key.trim().is_empty() {
             match fix(&cfg, &raw, &d.exe, &d.title) {
-                Ok(t) => (t, "fixed"),
+                Ok(t) => {
+                    let note = if t == raw { "fixed (no change needed)" } else { "fixed (text changed)" };
+                    (t, note)
+                }
                 Err(e) => {
                     crate::log::log(&format!("dictate {}: fix skipped: {e}", d.id));
                     fix_err = Some(e);
@@ -213,23 +260,15 @@ pub fn on_up(app: AppHandle) {
             return;
         }
         match capture::paste_text(d.hwnd, &text) {
-            Ok(()) if fix_err.is_some() && !d.silent => {
-                // 文字已经打进去了；再把「校正没成功」亮一下（几秒后自己收起），免得以为校正在起作用
+            Ok(()) if fix_err.is_some() && mine(&d) => {
+                // 文字已经打进去了；再把「校正没成功」亮几秒（用报错卡，不要冒充"执行中"），然后自己收起
                 let e = fix_err.unwrap_or_default();
-                ui::emit(&app, json!({ "phase": "heard", "text": format!("校正没成功，已直接用识别原文（{}）", e.chars().take(80).collect::<String>()) }));
-                let (app5, id) = (app.clone(), d.id);
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(3500));
-                    if SEQ.load(Ordering::SeqCst) == id && !ui::ask_pending() {
-                        ui::hide_panel(&app5);
-                        ui::emit(&app5, json!({ "phase": "idle" }));
-                    }
-                });
+                notice(&app, &d, &format!("校正没成功，已直接用识别原文：{}", e.chars().take(90).collect::<String>()));
             }
             Ok(()) => finish_quiet(&app),
             Err(e) => {
-                if !d.silent {
-                    ui::emit_error(&app, &e);
+                if mine(&d) {
+                    notice(&app, &d, &e);
                 }
             }
         }
@@ -247,6 +286,9 @@ const FIX_SYSTEM: &str = "你是「语音输入」的校对器。用户用语音
 5. 参考「用户信息」和「当前窗口」判断专有名词和领域术语（人名、单位、软件名、物种名、基因名）。\n\
 6. 原文已经通顺正确就原样输出。";
 
+/// 模型不认 reasoning_effort 参数时记下来，之后不再带（只试一次）
+static NO_REASONING_PARAM: AtomicBool = AtomicBool::new(false);
+
 fn fix(cfg: &config::Config, raw: &str, exe: &str, title: &str) -> Result<String, String> {
     let api = cfg.dict_fix_api_resolved();
     let url = format!("{}/chat/completions", api.base_url.trim_end_matches('/'));
@@ -259,25 +301,41 @@ fn fix(cfg: &config::Config, raw: &str, exe: &str, title: &str) -> Result<String
         title.chars().take(80).collect::<String>(),
         raw
     );
-    let body = json!({
-        "model": api.model,
-        "messages": [ { "role": "system", "content": FIX_SYSTEM }, { "role": "user", "content": user } ],
-    });
-    let ms = cfg.dict_fix_timeout_ms.clamp(500, 15000) as u64;
+    // 基础等待时间 + 每个字多等 30ms：句子越长，模型生成越久
+    let ms = (cfg.dict_fix_timeout_ms.clamp(500, 15000) as u64 + 30 * raw.chars().count() as u64).min(20000);
     let client = if cfg.dict_fix_insecure { crate::net::agent_insecure() } else { crate::net::agent() };
-    let resp = client
-        .post(&url)
-        .set("Authorization", &format!("Bearer {}", api.api_key.trim()))
-        .timeout(Duration::from_millis(ms))
-        .send_json(body)
-        .map_err(|e| match e {
-            ureq::Error::Status(code, r) => {
-                let t = r.into_string().unwrap_or_default();
-                format!("校正接口返回 {code}：{}", t.chars().take(200).collect::<String>())
-            }
-            other => format!("校正接口不可用或超时：{other}"),
-        })?;
+    let send = |with_effort: bool| -> Result<ureq::Response, ureq::Error> {
+        let mut body = json!({
+            "model": api.model,
+            "messages": [ { "role": "system", "content": FIX_SYSTEM }, { "role": "user", "content": user } ],
+        });
+        if with_effort {
+            body["reasoning_effort"] = json!("minimal"); // 校正不需要"思考"，越快越好
+        }
+        client
+            .post(&url)
+            .set("Authorization", &format!("Bearer {}", api.api_key.trim()))
+            .timeout(Duration::from_millis(ms))
+            .send_json(body)
+    };
+    let t = Instant::now();
+    let first = send(!NO_REASONING_PARAM.load(Ordering::Relaxed));
+    let resp = match first {
+        Err(ureq::Error::Status(400 | 422, _)) if !NO_REASONING_PARAM.load(Ordering::Relaxed) => {
+            NO_REASONING_PARAM.store(true, Ordering::Relaxed);
+            send(false)
+        }
+        other => other,
+    }
+    .map_err(|e| match e {
+        ureq::Error::Status(code, r) => {
+            let t = r.into_string().unwrap_or_default();
+            format!("校正接口返回 {code}：{}", t.chars().take(200).collect::<String>())
+        }
+        other => format!("校正接口不可用或超时（等了 {:.1} 秒）：{other}", t.elapsed().as_secs_f32()),
+    })?;
     let v: Value = resp.into_json().map_err(|e| e.to_string())?;
+    crate::log::log(&format!("dictate fix: model answered in {:.2}s", t.elapsed().as_secs_f32()));
     let out = v["choices"][0]["message"]["content"].as_str().unwrap_or("");
     accept_fix(raw, out).ok_or_else(|| format!("校正结果不可信，已用原文：{}", out.chars().take(60).collect::<String>()))
 }

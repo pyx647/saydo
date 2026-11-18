@@ -199,7 +199,7 @@ function Dictate({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => v
             <Field label="Base URL（OpenAI 兼容接口）">
               <input className="s-input" value={api2.baseUrl} onChange={(e) => patch({ dictFixApi: { ...api2, baseUrl: e.target.value } })} />
             </Field>
-            <Field label={`最多等多久：${(cfg.dictFixTimeoutMs / 1000).toFixed(1)} 秒（超时或出错就直接用识别原文，不会卡住输入）`}>
+            <Field label={`基础等待时间：${(cfg.dictFixTimeoutMs / 1000).toFixed(1)} 秒（句子越长自动多等一点；超时或出错就直接用识别原文，不会卡住输入）`}>
               <input type="range" min={1000} max={8000} step={500} value={cfg.dictFixTimeoutMs} onChange={(e) => patch({ dictFixTimeoutMs: Number(e.target.value) })} />
             </Field>
             <Row label="跳过 HTTPS 证书验证（不安全）" hint="只在日志 / 提示里反复出现「证书不被信任 UnknownIssuer」、而你的网络又确实用代理重签证书时才打开。打开后，同一网络上的人有可能读到你的 API Key 和你说的话。只影响这一个校正请求。">

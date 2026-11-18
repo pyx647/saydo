@@ -180,6 +180,7 @@ fn caption_loop(app: AppHandle, s: Arc<Session>) {
 // ───────────────────────── 按下 ─────────────────────────
 
 pub fn on_down(app: AppHandle) {
+    crate::dictate::release_panel(); // 说即办要用面板了：听写留在上面的提示不再归听写管
     let seq = PRESS_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     // 按下的瞬间面板是不是正显示着上一轮的结果（要在任何取消 / 隐藏动作之前判断）
     let result_up = ui::result_showing();
