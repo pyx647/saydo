@@ -107,41 +107,81 @@ function hotkeyParts(spec: string): string[] {
   return IS_MAC ? parts.map((p) => MAC_KEYS[p] ?? p) : parts;
 }
 
-function Dictate({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => void }) {
+/** 两个快捷键（说即办 / 语音输入）的设置：每个都能录键盘组合键或鼠标侧键；设成和另一个一样时自动对调，不会冲突 */
+function useHotkeys(cfg: Config, patch: (p: Partial<Config>) => void) {
+  const [note, setNote] = useState("");
+  const setAgent = (spec: string) => {
+    if (!spec) return;
+    if (spec === cfg.inputHotkey) {
+      patch({ hotkey: spec, inputHotkey: cfg.hotkey });
+      setNote(`「${hotkeyParts(spec).join(" + ")}」原来是语音输入在用，已自动把两个键对调：语音输入改用「${hotkeyParts(cfg.hotkey).join(" + ")}」。`);
+    } else { patch({ hotkey: spec }); setNote(""); }
+  };
+  const setInput = (spec: string) => {
+    if (spec && spec === cfg.hotkey) {
+      patch({ inputHotkey: spec, hotkey: cfg.inputHotkey || cfg.hotkey });
+      setNote(cfg.inputHotkey
+        ? `「${hotkeyParts(spec).join(" + ")}」原来是说即办在用，已自动把两个键对调：说即办改用「${hotkeyParts(cfg.inputHotkey).join(" + ")}」。`
+        : "这个键正被说即办使用，请先给说即办换一个键，或选别的键。");
+      if (!cfg.inputHotkey) patch({ inputHotkey: "" });
+    } else { patch({ inputHotkey: spec }); setNote(""); }
+  };
+  return { setAgent, setInput, note };
+}
+
+function HotkeyRow({ title, hint, value, onSet, allowOff }: { title: string; hint: string; value: string; onSet: (spec: string) => void; allowOff?: boolean }) {
   const [rec, setRec] = useState(false);
   const [err, setErr] = useState("");
   const record = async () => {
     setRec(true); setErr("");
-    try { patch({ inputHotkey: await api.recordHotkey() }); } catch (e) { setErr(String(e)); }
+    try { onSet(await api.recordHotkey()); } catch (e) { setErr(String(e)); }
     setRec(false);
   };
+  return (
+    <div style={{ padding: "10px 0", borderTop: "1px solid var(--line)" }}>
+      <div style={{ fontWeight: 600, fontSize: 13.5 }}>{title}</div>
+      <div style={{ fontSize: 12, color: "var(--muted)", margin: "2px 0 8px" }}>{hint}</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        {rec ? (
+          <span className="keycap" style={{ borderColor: "var(--accent)", color: "var(--accent)" }}><Loader2 size={14} className="spin" style={{ marginRight: 6 }} />请按下新的组合键或鼠标侧键…</span>
+        ) : value ? (
+          hotkeyParts(value).map((k, i) => (
+            <span key={i} style={{ display: "contents" }}>
+              {i > 0 && <span style={{ color: "var(--muted)" }}>+</span>}
+              <span className="keycap">{k}</span>
+            </span>
+          ))
+        ) : (
+          <span style={{ color: "var(--muted)", fontSize: 13 }}>未启用</span>
+        )}
+        <button className="s-btn" onClick={record} disabled={rec} style={{ marginLeft: "auto" }}><Keyboard size={14} /> 重新录制（键盘键 / 鼠标侧键）</button>
+        <button className="s-btn" onClick={() => onSet("Mouse:XButton1")}><MousePointerClick size={14} /> 侧键 1</button>
+        <button className="s-btn" onClick={() => onSet("Mouse:XButton2")}><MousePointerClick size={14} /> 侧键 2</button>
+        {allowOff && <button className="s-btn" onClick={() => onSet("")}>关闭</button>}
+      </div>
+      {err && <div style={{ color: "var(--danger)", fontSize: 12.5, marginTop: 6 }}>{err}</div>}
+    </div>
+  );
+}
+
+function HotkeyCard({ cfg, patch, only }: { cfg: Config; patch: (p: Partial<Config>) => void; only?: "input" }) {
+  const { setAgent, setInput, note } = useHotkeys(cfg, patch);
+  return (
+    <Card title={only ? "语音输入快捷键" : "快捷键"} desc={only ? "按住说话，松开后，识别出的文字会直接打到光标所在的输入框里（任何程序都行）。可以用键盘组合键，也可以用鼠标侧键。" : "两个键都可以改成任意键盘组合键或鼠标侧键（后退 / 前进键）。侧键最顺手，不会和任何程序的快捷键冲突。轻点一下（不到 0.3 秒）= 弹出文字输入框。"}>
+      {!only && (
+        <HotkeyRow title="说即办（Agent）" hint="选中文件或文字 → 按住说要做什么 → 松开执行。" value={cfg.hotkey} onSet={setAgent} />
+      )}
+      <HotkeyRow title="语音输入（听写）" hint="按住说话 → 松开，文字直接打到光标处。" value={cfg.inputHotkey} onSet={setInput} allowOff />
+      {note && <div style={{ color: "var(--accent)", fontSize: 12.5, marginTop: 6 }}>{note}</div>}
+    </Card>
+  );
+}
+
+function Dictate({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => void }) {
   const api2 = cfg.dictFixApi;
-  const clash = !!cfg.inputHotkey && cfg.inputHotkey === cfg.hotkey;
   return (
     <>
-      <Card title="语音输入快捷键" desc="按住说话，松开后，识别出的文字会直接打到光标所在的输入框里（任何程序都行）。和「说即办」是两个独立的键，互不影响。">
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          {rec ? (
-            <span className="keycap" style={{ borderColor: "var(--accent)", color: "var(--accent)" }}><Loader2 size={14} className="spin" style={{ marginRight: 6 }} />请按下新的组合键或鼠标侧键…</span>
-          ) : cfg.inputHotkey ? (
-            hotkeyParts(cfg.inputHotkey).map((k, i) => (
-              <span key={i} style={{ display: "contents" }}>
-                {i > 0 && <span style={{ color: "var(--muted)" }}>+</span>}
-                <span className="keycap">{k}</span>
-              </span>
-            ))
-          ) : (
-            <span style={{ color: "var(--muted)", fontSize: 13 }}>未启用</span>
-          )}
-          <button className="s-btn" onClick={record} disabled={rec} style={{ marginLeft: "auto" }}><Keyboard size={14} /> 重新录制</button>
-          <button className="s-btn" onClick={() => patch({ inputHotkey: "Mouse:XButton1" })}><MousePointerClick size={14} /> 侧键 1</button>
-          <button className="s-btn" onClick={() => patch({ inputHotkey: "Mouse:XButton2" })}><MousePointerClick size={14} /> 侧键 2</button>
-          <button className="s-btn" onClick={() => patch({ inputHotkey: "" })}>关闭</button>
-        </div>
-        <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 8 }}>说即办现在用的键：{hotkeyParts(cfg.hotkey).join(" + ")}</div>
-        {clash && <div style={{ color: "var(--danger)", fontSize: 12.5, marginTop: 6 }}>这个键和「说即办」是同一个键，语音输入不会生效，请换一个。</div>}
-        {err && <div style={{ color: "var(--danger)", fontSize: 12.5, marginTop: 6 }}>{err}</div>}
-      </Card>
+      <HotkeyCard cfg={cfg} patch={patch} only="input" />
       <Card title="识别后要不要校正" desc="语音识别本身已经比较准。「校正」是识别完再让一个便宜的小模型改一遍同音字、专有名词、标点和口头禅；代价是多等约 0.5～1 秒，并且你说的话会发到你填的模型接口。">
         <Seg
           value={cfg.dictFix ? "fix" : "raw"}
@@ -171,34 +211,11 @@ function Dictate({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => v
 }
 
 function General({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => void }) {
-  const [rec, setRec] = useState(false);
-  const [err, setErr] = useState("");
   const [auto, setAuto] = useState(false);
   useEffect(() => { api.autostartGet().then(setAuto).catch(() => {}); }, []);
-  const record = async () => {
-    setRec(true); setErr("");
-    try { patch({ hotkey: await api.recordHotkey() }); } catch (e) { setErr(String(e)); }
-    setRec(false);
-  };
   return (
     <>
-      <Card title="触发热键" desc="按住 = 录音；松开 = 执行。轻点一下（不到 0.3 秒）= 弹出文字输入框。支持键盘组合键，也支持鼠标侧键（后退/前进键）——侧键最顺手，因为不会和任何程序的快捷键冲突。">
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          {rec ? (
-            <span className="keycap" style={{ borderColor: "var(--accent)", color: "var(--accent)" }}><Loader2 size={14} className="spin" style={{ marginRight: 6 }} />请按下新的组合键或鼠标侧键…</span>
-          ) : (
-            hotkeyParts(cfg.hotkey).map((k, i) => (
-              <span key={i} style={{ display: "contents" }}>
-                {i > 0 && <span style={{ color: "var(--muted)" }}>+</span>}
-                <span className="keycap">{k}</span>
-              </span>
-            ))
-          )}
-          <button className="s-btn" onClick={record} disabled={rec} style={{ marginLeft: "auto" }}><Keyboard size={14} /> 重新录制</button>
-          <button className="s-btn" onClick={() => patch({ hotkey: "Mouse:XButton1" })}><MousePointerClick size={14} /> 用鼠标侧键</button>
-        </div>
-        {err && <div style={{ color: "var(--danger)", fontSize: 12.5 }}>{err}</div>}
-      </Card>
+      <HotkeyCard cfg={cfg} patch={patch} />
       <Card title="行为">
         <Row label="开机自动启动" hint={IS_MAC ? "常驻菜单栏，随时可用" : "常驻托盘，随时可用"}>
           <Toggle on={auto} onChange={async (v) => { try { await api.autostartSet(v); setAuto(v); } catch { /* ignore */ } }} />
