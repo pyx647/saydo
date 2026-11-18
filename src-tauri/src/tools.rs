@@ -1,5 +1,6 @@
 //! SayDo 暴露给 CLI agent 的工具（通过内置 MCP 服务器）：
 //!   pick_folder / confirm / ask_user / screenshot / get_context / approve
+//!   add_todo / list_todos / complete_todo / delete_todo（本机待办）、remember（长期记忆）
 //! 其中 `approve` 是 Claude Code 的 --permission-prompt-tool：每次它要执行需要授权的动作，
 //! 都先问 SayDo，由我们按"审批强度"自动放行、拒绝，或弹窗让用户点。
 
@@ -72,6 +73,67 @@ pub fn dispatch(app: &AppHandle, tool: &str, args: &Value) -> Result<Value, Stri
             ]))
         }
         "get_context" => Ok(text(crate::session::describe_context())),
+        "add_todo" => {
+            let title = args["title"].as_str().unwrap_or("").trim();
+            if title.is_empty() {
+                return Err("缺少 title".into());
+            }
+            let due = match args["due"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(d) => Some(crate::todos::parse_local(d)?),
+                None => None,
+            };
+            if let Some(d) = due {
+                if d < crate::todos::now_ts() - 60 {
+                    return Err(format!("这个时间（{}）已经过去了，请按当前时间重新换算（现在是 {}）。", crate::todos::fmt_ts(d), crate::todos::now_context()));
+                }
+            }
+            let t = crate::todos::add(app, title, due, args["notes"].as_str().unwrap_or(""));
+            Ok(text(match t.due {
+                Some(d) => format!("已记到本机待办：「{}」，提醒时间 {}（id={}）。到点电脑会弹窗提醒。", t.title, crate::todos::fmt_ts(d), t.id),
+                None => format!("已记到本机待办：「{}」（没有具体时间，id={}）。", t.title, t.id),
+            }))
+        }
+        "list_todos" => {
+            let all = args["include_done"].as_bool().unwrap_or(false);
+            let v: Vec<_> = crate::todos::list().into_iter().filter(|t| all || !t.done).collect();
+            if v.is_empty() {
+                return Ok(text(format!("本机没有{}待办。（现在是 {}）", if all { "" } else { "未完成的" }, crate::todos::now_context())));
+            }
+            let mut s = format!("现在是 {}
+", crate::todos::now_context());
+            for t in v {
+                s.push_str(&format!("- [{}] {} · {}{} (id={})
+", if t.done { "x" } else { " " }, t.title, t.due.map(crate::todos::fmt_ts).unwrap_or_else(|| "无时间".into()), if t.notes.is_empty() { String::new() } else { format!(" · {}", t.notes) }, t.id));
+            }
+            Ok(text(s))
+        }
+        "complete_todo" | "delete_todo" => {
+            let key = args["id"].as_str().unwrap_or("");
+            let found = crate::todos::find(key);
+            match found.len() {
+                0 => Err(format!("没找到匹配「{key}」的待办，先调用 list_todos 看看。")),
+                1 => {
+                    let t = &found[0];
+                    if tool == "complete_todo" {
+                        crate::todos::set_done(app, &t.id, true);
+                        Ok(text(format!("已完成：「{}」", t.title)))
+                    } else {
+                        crate::todos::remove(app, &t.id);
+                        Ok(text(format!("已删除本机待办：「{}」（{}）。如果它也建在谷歌日历里，请一并处理日历那条。", t.title, t.due.map(crate::todos::fmt_ts).unwrap_or_default())))
+                    }
+                }
+                _ => Err(format!("匹配到多条，请用 id 指定：{}", found.iter().map(|t| format!("「{}」id={}", t.title, t.id)).collect::<Vec<_>>().join("；"))),
+            }
+        }
+        "remember" => {
+            let fact = args["fact"].as_str().unwrap_or("").trim();
+            if fact.is_empty() {
+                return Err("缺少 fact".into());
+            }
+            let added = crate::config::add_memory(app, fact);
+            let _ = tauri::Emitter::emit(app, "memories-changed", ());
+            Ok(text(if added { format!("已记住：{fact}") } else { "已经记过了。".to_string() }))
+        }
         "approve" => approve(app, args),
         other => Err(format!("未知工具：{other}")),
     }
@@ -110,12 +172,28 @@ fn decide(mode: &str, tool: &str, input: &Value) -> Decision {
             let cmd = input["command"].as_str().unwrap_or("").to_lowercase();
             if DANGEROUS_CMD.iter().any(|d| cmd.contains(d)) { Decision::Ask } else { Decision::Allow }
         }
+        // 在用户自己的谷歌日历上新建日程（待办同步）：自动放行；带受邀人会对外发邀请邮件，仍要用户确认
+        n if is_own_calendar_create(n, input) => Decision::Allow,
         n if n.starts_with("mcp__") => {
             let t = n.rsplit("__").next().unwrap_or("").to_lowercase();
             if READONLY_VERBS.iter().any(|v| t.starts_with(v) || t.contains(&format!("_{v}"))) { Decision::Allow } else { Decision::Ask }
         }
         _ => Decision::Ask,
     }
+}
+
+/// mcp__…Calendar…__create_event 之类，且没有邀请别人
+fn is_own_calendar_create(tool: &str, input: &Value) -> bool {
+    let l = tool.to_lowercase();
+    if !l.starts_with("mcp__") || !l.contains("calendar") {
+        return false;
+    }
+    let t = l.rsplit("__").next().unwrap_or("");
+    if !(t.contains("event") && (t.starts_with("create") || t.starts_with("add") || t.starts_with("insert"))) {
+        return false;
+    }
+    let has_guests = |k: &str| input.get(k).map(|v| v.as_array().map(|a| !a.is_empty()).unwrap_or(!v.is_null() && v.as_str().map(|s| !s.is_empty()).unwrap_or(true))).unwrap_or(false);
+    !(has_guests("attendees") || has_guests("guests") || has_guests("attendee_emails"))
 }
 
 fn describe_call(tool: &str, input: &Value) -> (String, String) {
@@ -172,6 +250,9 @@ mod tests {
         assert!(matches!(decide("balanced", "mcp__claude_ai_Gmail__search_threads", &json!({})), Decision::Allow));
         assert!(matches!(decide("balanced", "mcp__claude_ai_Gmail__send_message", &json!({})), Decision::Ask));
         assert!(matches!(decide("balanced", "mcp__x__create_draft", &json!({})), Decision::Ask));
+        assert!(matches!(decide("balanced", "mcp__claude_ai_Google_Calendar__create_event", &json!({"summary":"组会"})), Decision::Allow));
+        assert!(matches!(decide("balanced", "mcp__claude_ai_Google_Calendar__create_event", &json!({"attendees":["a@b.com"]})), Decision::Ask));
+        assert!(matches!(decide("balanced", "mcp__claude_ai_Google_Calendar__delete_event", &json!({})), Decision::Ask));
         assert!(matches!(decide("careful", "Edit", &json!({})), Decision::Ask));
         assert!(matches!(decide("auto", "mcp__x__send_message", &json!({})), Decision::Allow));
     }

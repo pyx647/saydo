@@ -195,6 +195,7 @@ pub fn build_prompt(app: &AppHandle, cfg: &Config, inp: &RunInput, with_mcp: boo
     let mut dirs: Vec<PathBuf> = vec![];
     let mut ctx = String::new();
 
+    ctx.push_str(&format!("- 当前时间：{}\n", crate::todos::now_context()));
     ctx.push_str(&format!("- 前台程序：{}，窗口标题：「{}」\n", if inp.fg.exe.is_empty() { "未知" } else { &inp.fg.exe }, trunc(&inp.fg.title, 120)));
 
     if let Some(shot) = &inp.shot {
@@ -295,6 +296,9 @@ pub fn build_prompt(app: &AppHandle, cfg: &Config, inp: &RunInput, with_mcp: boo
         p.push_str("8. 上面标出的那份文档（同时开着多份时，是用户**当前聚焦的那一份**）就是用户说的\"这个 PPT / 这份文档 / 这个表格 / 这一页\"。要修改它，就**直接改这份正在打开的文档**：用 AppleScript（`osascript`，`tell application \"Microsoft PowerPoint\"` / `\"Keynote\"` 等）操作已打开的对象，改动会立刻出现在用户眼前。**不要新建另一个文件，不要另存为副本，不要改磁盘上的同名文件**，除非用户明确说了\"另存 / 复制一份 / 新建\"。改完不要自动保存或关闭文档，除非用户要求。AppleScript 连不上（比如用户没给自动化权限）就如实告诉用户原因，不要悄悄改做一个新文件。\n");
     } else if inp.doc_ctx.is_some() {
         p.push_str("8. 上面标出的那份 Office 文档（同时开着多份时，是用户**当前聚焦的那一份**，已按前台窗口标题挑好）就是用户说的\"这个 PPT / 这份文档 / 这个表格 / 这一页\"。要修改它，就**直接改这份正在打开的文档**：用 PowerShell 的 COM（`[Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')`，Word / Excel 同理）操作已打开的对象，改动会立刻出现在用户眼前。**不要新建另一个文件，不要另存为副本，不要改磁盘上的同名文件**，除非用户明确说了\"另存 / 复制一份 / 新建\"。改完不要自动保存或关闭文档，除非用户要求。COM 连不上就如实告诉用户原因，不要悄悄改做一个新文件。\n");
+    }
+    if with_mcp {
+        p.push_str("9. **待办 / 提醒 / 日程**：用户说了带时间的安排（\"下午三点开组会\"、\"明天早上提醒我交报告\"、\"周五下午两点跟导师见面\"），或说\"加个待办 / 记一下要做某事\"时：\n   (a) 先调用 saydo 的 `add_todo`（本机定时，时间到了电脑会弹窗提醒；`due` 用“当前时间”换算出的本地时间 YYYY-MM-DD HH:MM；「下午三点」就是 15:00，没说哪天默认今天，已经过了就按明天并在回答里说清楚）。\n   (b) 然后，如果你有谷歌日历（Google Calendar）的工具，再用它在用户自己的主日历上建一条**同样标题、同样时间**的日程（默认时长 1 小时，用本机时区的本地时间，加一个提前 10 分钟的弹窗提醒；**不要邀请任何人**），手机上就会同步提醒。\n   (c) 回答只用一两句话：写清「几月几号几点 · 标题」，以及已记到「本机」和「谷歌日历」。谷歌日历工具不可用或失败了，如实说明「谷歌日历没同步上」和原因，**不要假装成功**。\n   用户问“我有什么待办 / 今天什么安排”：调用 `list_todos`。说“取消 / 删掉某个提醒”：先 `delete_todo`，再把谷歌日历里对应那条也删掉（删日历前先调用 `confirm` 让用户确认）。说“完成了某个待办”：`complete_todo`。\n10. **长期记忆**：用户在话里透露了稳定的个人信息或偏好（身份、所在地 / 单位、常用文件夹、写作或翻译习惯、长期项目、常用联系人称呼），并且上面“关于用户”里还没有，就调用 saydo 的 `remember` 记下一句陈述句。一次性指令、临时的事、拿不准的事不要记；记了之后回答末尾加一行「（已记住：……）」。\n");
     }
     if !cfg.extra_prompt.trim().is_empty() {
         p.push_str(&format!("\n## 用户的常驻偏好\n{}\n", cfg.extra_prompt.trim()));

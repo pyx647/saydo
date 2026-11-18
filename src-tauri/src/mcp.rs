@@ -33,6 +33,35 @@ fn tool_defs() -> Value {
         "inputSchema": { "type": "object", "properties": {} }
       },
       {
+        "name": "add_todo",
+        "description": "把一条待办/提醒记到用户本机（SayDo 会在时间到时在电脑屏幕上弹窗提醒，不需要任何额度）。用户说了带时间的安排（\"下午三点开组会\"、\"明天早上提醒我交报告\"）或\"加个待办\"时调用。due 必须是**本机本地时间** YYYY-MM-DD HH:MM，由你根据提示词里的\"当前时间\"换算；没有具体时间就不填。调用成功后，如果你有谷歌日历（Google Calendar）工具，再用它建一条同样时间的日程。",
+        "inputSchema": { "type": "object", "properties": {
+          "title": { "type": "string", "description": "简短标题，如 \"组会\"" },
+          "due": { "type": "string", "description": "本地时间 YYYY-MM-DD HH:MM；没有具体时间就省略" },
+          "notes": { "type": "string", "description": "补充说明（地点、要带的东西等），可省略" }
+        }, "required": ["title"] }
+      },
+      {
+        "name": "list_todos",
+        "description": "列出用户本机的待办（含 id、时间、是否完成）。用户问\"我有什么待办/今天有什么安排\"，或你需要先找到某条待办的 id 时调用。",
+        "inputSchema": { "type": "object", "properties": { "include_done": { "type": "boolean", "description": "是否包含已完成的，默认 false" } } }
+      },
+      {
+        "name": "complete_todo",
+        "description": "把一条待办标记为完成（id 或标题关键词，匹配到多条时会返回列表让你选）。",
+        "inputSchema": { "type": "object", "properties": { "id": { "type": "string", "description": "待办 id，或标题里的关键词" } }, "required": ["id"] }
+      },
+      {
+        "name": "delete_todo",
+        "description": "删除一条待办（id 或标题关键词）。用户说取消某个提醒/日程时调用；之后如果它也建在谷歌日历里，同样需要处理日历那一条。",
+        "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }
+      },
+      {
+        "name": "remember",
+        "description": "把关于用户的一条长期有效的事实记进 SayDo 的记忆（以后每次任务都会告诉你）。只记稳定的个人信息和偏好（身份、所在地、常用文件夹、写作/翻译习惯、长期项目）；一次性的指令、临时的事、不确定的事不要记。用户明确说\"记住…\"时也用它。",
+        "inputSchema": { "type": "object", "properties": { "fact": { "type": "string", "description": "一句话，写成陈述句，如 \"用户的项目文件放在 D:\\Projects\"" } }, "required": ["fact"] }
+      },
+      {
         "name": "approve",
         "description": "Claude Code 的 --permission-prompt-tool：决定一个需要授权的工具调用是否放行。",
         "inputSchema": {

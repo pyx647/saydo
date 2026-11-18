@@ -14,6 +14,7 @@ mod proc;
 mod router;
 mod session;
 mod stt;
+mod todos;
 mod tools;
 mod ui;
 
@@ -237,6 +238,10 @@ pub fn run() {
             ui::browse_folder,
             ui::open_path,
             ui::reveal_path,
+            todos::todo_list,
+            todos::todo_add,
+            todos::todo_done,
+            todos::todo_delete,
         ])
         .setup(|app| {
             // macOS：菜单栏常驻的辅助程序——不进程序坞、不抢前台；面板在所有桌面（含全屏应用）上都能出现
@@ -259,6 +264,7 @@ pub fn run() {
             hotkey::set_spec(&cfg.hotkey);
             hotkey::install(&handle);
             bridge::start(&handle);
+            todos::start(&handle); // 待办定时提醒：纯本地后台线程
 
             // 托盘
             let m_settings = MenuItem::with_id(app, "settings", "设置 / 历史", true, None::<&str>)?;

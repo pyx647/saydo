@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listenSync } from "../lib/transport";
 import {
-  AudioLines, Bot, Brain, CheckCircle2, CircleAlert, Download, History, Info, Keyboard, Loader2, MessageSquare, MousePointerClick, Play, ShieldCheck, SlidersHorizontal, Trash2, XCircle,
+  AudioLines, Bot, Brain, CheckCircle2, CircleAlert, Download, History, Info, Keyboard, Loader2, MessageSquare, MousePointerClick, ListTodo, Play, Plus, ShieldCheck, SlidersHorizontal, Trash2, XCircle,
 } from "lucide-react";
 import Md from "../lib/Md";
-import { api, BACKEND_NAMES, type ApiCfg, type CliCfg, type CliInfo, type Config, type Convo, type HistoryEntry } from "../lib/api";
+import { api, BACKEND_NAMES, type ApiCfg, type CliCfg, type CliInfo, type Config, type Convo, type HistoryEntry, type Todo } from "../lib/api";
 
-type Tab = "general" | "backend" | "voice" | "memory" | "safety" | "convo" | "history" | "about";
+type Tab = "general" | "backend" | "voice" | "memory" | "todo" | "safety" | "convo" | "history" | "about";
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "general", label: "常规", icon: <SlidersHorizontal size={16} /> },
   { id: "backend", label: "后端", icon: <Bot size={16} /> },
   { id: "voice", label: "语音", icon: <AudioLines size={16} /> },
   { id: "memory", label: "记忆", icon: <Brain size={16} /> },
+  { id: "todo", label: "待办", icon: <ListTodo size={16} /> },
   { id: "safety", label: "权限与安全", icon: <ShieldCheck size={16} /> },
   { id: "convo", label: "对话", icon: <MessageSquare size={16} /> },
   { id: "history", label: "历史", icon: <History size={16} /> },
@@ -409,6 +410,71 @@ function fmtTime(ts: number) {
 
 // ───────────────────────── 对话：切换 / 结束 / 重新打开 ─────────────────────────
 
+function fmtDue(ts: number | null): string {
+  if (!ts) return "没有具体时间";
+  const d = new Date(ts * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} 周${"日一二三四五六"[d.getDay()]} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** <input type="datetime-local"> 的值 → 后端要的本地时间 "YYYY-MM-DD HH:MM" */
+const localToDue = (v: string) => v.replace("T", " ");
+
+function TodoTab() {
+  const [items, setItems] = useState<Todo[] | null>(null);
+  const [title, setTitle] = useState("");
+  const [due, setDue] = useState("");
+  const [msg, setMsg] = useState("");
+  const load = useCallback(() => { api.todoList().then(setItems).catch(() => setItems([])); }, []);
+  useEffect(() => {
+    load();
+    window.addEventListener("focus", load);
+    const off = listenSync("todos-changed", load);
+    return () => { window.removeEventListener("focus", load); off(); };
+  }, [load]);
+  if (!items) return null;
+  const add = async () => {
+    const t = title.trim();
+    if (!t) return;
+    setMsg("");
+    try { await api.todoAdd(t, due ? localToDue(due) : "", ""); setTitle(""); setDue(""); } catch (e) { setMsg(String(e)); }
+    load();
+  };
+  const now = Date.now() / 1000;
+  const open = items.filter((t) => !t.done);
+  const done = items.filter((t) => t.done);
+  const row = (t: Todo) => (
+    <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderTop: "1px solid var(--line)" }}>
+      <input type="checkbox" checked={t.done} aria-label="完成" onChange={() => api.todoDone(t.id, !t.done).then(load)} />
+      <div style={{ flex: 1, minWidth: 0, opacity: t.done ? 0.55 : 1 }}>
+        <div style={{ fontSize: 13.5, textDecoration: t.done ? "line-through" : "none" }}>{t.title}</div>
+        <div style={{ fontSize: 12, color: !t.done && t.due && t.due < now ? "var(--danger)" : "var(--muted)", marginTop: 2 }}>
+          {fmtDue(t.due)}{t.notes ? ` · ${t.notes}` : ""}{!t.done && t.due && t.due < now ? " · 已过期" : ""}
+        </div>
+      </div>
+      <button className="btn" aria-label="删除" onClick={() => api.todoDelete(t.id).then(load)}><Trash2 size={14} /></button>
+    </div>
+  );
+  return (
+    <>
+      <Card title="待办与提醒" desc="按住热键说「下午三点开组会」「明天早上提醒我交报告」就会自动记在这里：时间一到，电脑上弹窗提醒你（SayDo 要在运行；错过的 24 小时内会补弹）。同时 Agent 会在你的谷歌日历里建一条同样的日程，手机上也会提醒。">
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input className="s-input" style={{ flex: 1, minWidth: 160 }} value={title} placeholder="例如：组会" onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
+          <input className="s-input" style={{ width: 210 }} type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} aria-label="提醒时间" />
+          <button className="btn" onClick={add}><Plus size={14} /> 添加</button>
+        </div>
+        <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 8 }}>在这里手动添加的只记在本机，不会同步到谷歌日历；用语音说的才会两边都建。</div>
+        {msg && <div style={{ color: "var(--danger)", fontSize: 12.5, marginTop: 8 }}>{msg}</div>}
+      </Card>
+      <Card title={`未完成（${open.length}）`}>
+        {open.length === 0 && <div style={{ color: "var(--muted)", fontSize: 13 }}>没有待办。</div>}
+        {open.map(row)}
+      </Card>
+      {done.length > 0 && <Card title={`已完成（${done.length}）`}>{done.map(row)}</Card>}
+    </>
+  );
+}
+
 function ConvoTab() {
   const [items, setItems] = useState<Convo[] | null>(null);
   const [cur, setCur] = useState(0);
@@ -569,6 +635,7 @@ export default function Settings() {
         {tab === "backend" && <Backend cfg={cfg} patch={patch} />}
         {tab === "voice" && <Voice cfg={cfg} patch={patch} />}
         {tab === "memory" && <Memory cfg={cfg} patch={patch} />}
+        {tab === "todo" && <TodoTab />}
         {tab === "safety" && <Safety cfg={cfg} patch={patch} />}
         {tab === "convo" && <ConvoTab />}
         {tab === "history" && <HistoryTab />}

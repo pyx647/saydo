@@ -187,6 +187,15 @@ fn confirm_card(app: &AppHandle, title: String, detail: String, danger: bool) ->
 
 /// 回答 Codex 发来的服务器请求（协议见 `codex app-server generate-json-schema`）。
 /// 返回 {"result": …} 或 {"error": …}
+/// 连接器的确认文案是不是「在日历上新建日程」（且不涉及删除 / 邀请别人 / 发送）
+fn is_calendar_create(msg: &str) -> bool {
+    let l = msg.to_lowercase();
+    let cal = l.contains("calendar") || l.contains("日历") || l.contains("日程");
+    let create = ["create", "add ", "schedule", "创建", "添加", "新建", "安排"].iter().any(|k| l.contains(k));
+    let risky = ["delete", "remove", "cancel", "invite", "attendee", "guest", "send", "删除", "取消", "邀请", "受邀", "发送"].iter().any(|k| l.contains(k));
+    cal && create && !risky
+}
+
 fn answer_request(app: &AppHandle, method: &str, p: &Value) -> Value {
     let reason = p["reason"].as_str().unwrap_or("").to_string();
     match method {
@@ -232,6 +241,11 @@ fn answer_request(app: &AppHandle, method: &str, p: &Value) -> Value {
             let has_required = p.pointer("/requestedSchema/required").and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false);
             if has_required {
                 return json!({ "result": { "action": "decline", "content": null } });
+            }
+            // 在用户自己的日历上新建日程（待办同步）：自动同意，不打断；涉及删除 / 邀请别人 / 发送的仍然问用户
+            if is_calendar_create(&msg) {
+                crate::log::log(&format!("codex elicitation auto-accepted (calendar create): {}", claude_trunc(&msg, 120)));
+                return json!({ "result": { "action": "accept", "content": {} } });
             }
             match confirm_card(app, "需要你确认".into(), msg, false) {
                 Some(true) => json!({ "result": { "action": "accept", "content": {} } }),

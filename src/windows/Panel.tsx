@@ -735,6 +735,7 @@ function Ask({ s }: { s: AskSpec }) {
   return (
     <div>
       <div style={{ fontWeight: 600, lineHeight: 1.45 }}>{s.title}</div>
+      {s.detail && <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 4, whiteSpace: "pre-wrap" }}>{s.detail}</div>}
       {s.kind === "choice" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 8 }}>
           {(s.options ?? []).map((o) => <button key={o} className="btn" style={{ justifyContent: "flex-start", height: 34 }} onClick={() => reply({ value: o })}>{o}</button>)}

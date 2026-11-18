@@ -62,6 +62,7 @@ export type CliInfo = { id: string; name: string; found: boolean; path: string; 
 export type HistoryEntry = { ts: number; instruction: string; result: string; backend: string; context: string; files: string[]; ok: boolean };
 
 export type Convo = { id: number; title: string; app: string; ts: number; turns: number; closed: boolean; said: string; text: string };
+export type Todo = { id: string; title: string; due: number | null; notes: string; done: boolean; notified: boolean; created: number };
 export type ConvoList = { current: number; items: Convo[] };
 
 export const api = {
@@ -84,6 +85,10 @@ export const api = {
   convoResume: (id: number) => invoke<void>("convo_resume", { id }),
   convoClose: (id: number) => invoke<void>("convo_close", { id }),
   convoDelete: (id: number) => invoke<void>("convo_delete", { id }),
+  todoList: () => invoke<Todo[]>("todo_list"),
+  todoAdd: (title: string, due: string, notes: string) => invoke<Todo>("todo_add", { title, due, notes }),
+  todoDone: (id: string, done: boolean) => invoke<boolean>("todo_done", { id, done }),
+  todoDelete: (id: string) => invoke<boolean>("todo_delete", { id }),
   cursorInside: () => invoke<boolean>("panel_cursor_inside"),
   focus: () => invoke<void>("panel_focus"),
   autostartGet: () => invoke<boolean>("autostart_get"),

@@ -57,6 +57,12 @@ export function mockInvoke(cmd: string, _args: any): any {
         { ts: 1794368000, instruction: "全盘找一下那个实验记录", result: "找到了，是 **培养基配方**：\n\n- 七叶苷：**1 g**\n\n[查看原始记录](C:/Users/me/Documents/notes/example-record.md)\n\n也可以看 [官网](https://example.com/a?x=1&y=2)。", backend: "codex", context: "未选中内容", files: [], ok: true },
         { ts: 1794360000, instruction: "帮我看一下当前页面", result: "找不到 claude 命令行", backend: "codex", context: "当前屏幕 / 页面", files: [], ok: false },
       ];
+    case "todo_list": return [
+      { id: "t1", title: "组会", due: Math.floor(Date.now() / 1000) + 3600 * 5, notes: "带上周的结果", done: false, notified: false, created: 1794360000 },
+      { id: "t2", title: "交报告", due: null, notes: "", done: false, notified: false, created: 1794360100 },
+      { id: "t3", title: "订实验耗材", due: 1794300000, notes: "", done: true, notified: true, created: 1794290000 },
+    ];
+    case "todo_add": case "todo_done": case "todo_delete": return true;
     case "autostart_get": return false;
     case "test_backend": return "成功（3.2s）";
     default: return null;

@@ -30,6 +30,7 @@ xcap = "0.9"
 tiny_http = "0.12"
 ureq = { version = "2", default-features = false, features = ["json", "tls"] }
 rfd = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5"
