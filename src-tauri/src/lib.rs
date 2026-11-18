@@ -4,6 +4,7 @@ mod bridge;
 mod capture;
 mod config;
 mod convo;
+mod dictate;
 mod history;
 mod hotkey;
 mod log;
@@ -62,6 +63,7 @@ fn get_config() -> config::Config {
 #[tauri::command]
 fn save_config(app: AppHandle, config: config::Config) -> Result<(), String> {
     hotkey::set_spec(&config.hotkey);
+    hotkey::set_input_spec(&config.input_hotkey);
     config::save(&app, config)?;
     let app2 = app.clone();
     std::thread::spawn(move || agent::warm::prewarm(&app2));
@@ -262,6 +264,7 @@ pub fn run() {
                 let _ = config::save(&handle, cfg.clone());
             }
             hotkey::set_spec(&cfg.hotkey);
+            hotkey::set_input_spec(&cfg.input_hotkey);
             hotkey::install(&handle);
             bridge::start(&handle);
             todos::start(&handle); // 待办定时提醒：纯本地后台线程

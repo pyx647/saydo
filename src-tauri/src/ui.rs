@@ -291,6 +291,7 @@ pub fn panel_focus(app: AppHandle) {
 #[tauri::command]
 pub fn panel_hide(app: AppHandle) {
     crate::session::cancel_current(&app);
+    crate::dictate::cancel();
     hide_panel(&app);
     emit(&app, json!({ "phase": "idle" }));
 }

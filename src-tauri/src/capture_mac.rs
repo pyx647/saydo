@@ -79,6 +79,11 @@ pub fn paste_back(hwnd: isize, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 语音输入：把文字打到光标处（macOS 先和替换选区共用同一套粘贴）
+pub fn paste_text(hwnd: isize, text: &str) -> Result<(), String> {
+    paste_back(hwnd, text)
+}
+
 // ───────────────────────── 前台打开的是哪份文档（AppleScript） ─────────────────────────
 
 /// (程序名, [(字段, AppleScript 表达式)])。每个表达式单独 `run script`，某一条在这个版本的软件里不支持也不影响其它。

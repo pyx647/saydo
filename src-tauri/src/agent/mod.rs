@@ -135,7 +135,7 @@ fn trunc(s: &str, n: usize) -> String {
 }
 
 /// 用户的长期记忆：「关于我」+ 记住的事实（有长度上限，防止提示词越滚越大）
-fn memory_block(cfg: &Config) -> String {
+pub(crate) fn memory_block(cfg: &Config) -> String {
     let mut o = String::new();
     let prof = cfg.profile.trim();
     if !prof.is_empty() {

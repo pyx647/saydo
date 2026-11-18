@@ -35,6 +35,14 @@ impl Default for ApiCfg {
 pub struct Config {
     /// "Ctrl+Alt+Space" | "Mouse:XButton1" | "Mouse:XButton2"
     pub hotkey: String,
+    /// 语音输入的热键（按住说话，松开后把文字打到光标处）；空 = 不启用。格式同 hotkey
+    pub input_hotkey: String,
+    /// 语音输入：识别后用一个小模型校正（同音字、专有名词、标点、口头禅）
+    pub dict_fix: bool,
+    /// 校正模型的接口（OpenAI 兼容）。apiKey 留空时依次借用 openai.apiKey / cloudStt.apiKey
+    pub dict_fix_api: ApiCfg,
+    /// 校正最多等多久（毫秒），超时就直接用原始识别结果，绝不卡住输入
+    pub dict_fix_timeout_ms: u32,
     /// "claude" | "codex" | "agy" | "openai"
     pub backend: String,
     /// 语音语言 auto|zh|en|ja|ko|yue
@@ -87,11 +95,32 @@ impl Config {
     }
 }
 
+impl Config {
+    /// 语音输入校正用的接口（key 为空时借用 openai / cloudStt 里已经填过的）
+    pub fn dict_fix_api_resolved(&self) -> ApiCfg {
+        let mut a = self.dict_fix_api.clone();
+        if a.api_key.trim().is_empty() {
+            a.api_key = if !self.openai.api_key.trim().is_empty() { self.openai.api_key.clone() } else { self.cloud_stt.api_key.clone() };
+        }
+        if a.model.trim().is_empty() {
+            a.model = "gpt-6-luna".into();
+        }
+        if a.base_url.trim().is_empty() {
+            a.base_url = "https://api.openai.com/v1".into();
+        }
+        a
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             // macOS 上 Ctrl+Option+Space 是系统的"切换输入法"，默认改用 Option+Space
             hotkey: if cfg!(target_os = "macos") { "Alt+Space" } else { "Ctrl+Alt+Space" }.into(),
+            input_hotkey: String::new(),
+            dict_fix: false,
+            dict_fix_api: ApiCfg { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "gpt-6-luna".into() },
+            dict_fix_timeout_ms: 3000,
             backend: "claude".into(),
             lang: "auto".into(),
             stt_engine: "local".into(),
@@ -148,7 +177,18 @@ pub fn load(app: &AppHandle) {
     let _ = std::fs::create_dir_all(config_dir(app).join("backups"));
     let p = config_dir(app).join("config.json");
     if let Ok(s) = std::fs::read_to_string(&p) {
-        if let Ok(c) = serde_json::from_str::<Config>(s.trim_start_matches('\u{feff}')) {
+        let s = s.trim_start_matches('\u{feff}');
+        if let Ok(mut c) = serde_json::from_str::<Config>(s) {
+            // 一次性迁移：旧配置没有 inputHotkey，而说即办正占着侧键 1 → 侧键 1 让给语音输入，说即办挪到侧键 2
+            let had_input_key = serde_json::from_str::<serde_json::Value>(s).map(|v| v.get("inputHotkey").is_some()).unwrap_or(true);
+            if !had_input_key && c.hotkey == "Mouse:XButton1" {
+                c.hotkey = "Mouse:XButton2".into();
+                c.input_hotkey = "Mouse:XButton1".into();
+                *cell().write().unwrap() = c.clone();
+                let _ = std::fs::write(&p, serde_json::to_string_pretty(&c).unwrap_or_default());
+                crate::log::log("config: migrated hotkeys — XButton1 = voice input, XButton2 = SayDo agent");
+                return;
+            }
             *cell().write().unwrap() = c;
         }
     }

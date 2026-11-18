@@ -39,6 +39,10 @@ export type CliCfg = { path: string; model: string; extraArgs: string; effort?: 
 export type ApiCfg = { baseUrl: string; apiKey: string; model: string };
 export type Config = {
   hotkey: string;
+  inputHotkey: string;
+  dictFix: boolean;
+  dictFixApi: ApiCfg;
+  dictFixTimeoutMs: number;
   backend: "claude" | "codex" | "agy" | "openai";
   lang: string;
   sttEngine: "local" | "cloud";

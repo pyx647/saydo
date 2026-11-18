@@ -9,7 +9,7 @@ const SAMPLE_FILE = { path: "C:\\Users\\user\\Documents\\周报\\week45_report.p
 const DOCX = { path: "C:\\Users\\user\\Documents\\周报\\week45_report.docx", name: "week45_report.docx", dir: "C:\\Users\\user\\Documents\\周报", ext: "docx", size: 482304, isDir: false };
 
 const CFG = {
-  hotkey: "Ctrl+Alt+Space", backend: "claude", lang: "auto", sttEngine: "local", tapOpensInput: true, autoCloseSec: 0, approval: "balanced", fullAccess: true, keepHooks: false, warmClaude: true, extraPrompt: "", profile: "", memories: [],
+  hotkey: "Mouse:XButton2", inputHotkey: "Mouse:XButton1", dictFix: false, dictFixApi: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "gpt-6-luna" }, dictFixTimeoutMs: 3000, backend: "claude", lang: "auto", sttEngine: "local", tapOpensInput: true, autoCloseSec: 0, approval: "balanced", fullAccess: true, keepHooks: false, warmClaude: true, extraPrompt: "", profile: "", memories: [],
   claude: { path: "", model: "", extraArgs: "" }, codex: { path: "", model: "", extraArgs: "" }, agy: { path: "", model: "", extraArgs: "" },
   openai: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "gpt-5-mini" }, cloudStt: { baseUrl: "https://api.openai.com/v1", apiKey: "", model: "gpt-4o-mini-transcribe" }, recentFolders: [],
 };

@@ -19,13 +19,29 @@ enum Spec {
     Keyboard { ctrl: bool, alt: bool, shift: bool, win: bool, vk: u32 },
 }
 
-static SPEC: OnceLock<Mutex<Option<Spec>>> = OnceLock::new();
-fn spec_cell() -> &'static Mutex<Option<Spec>> {
-    SPEC.get_or_init(|| Mutex::new(None))
+/// 一个热键槽：配置 + 是否正按着 + 主键是否按着。0 = 说即办（Agent），1 = 语音输入（听写）
+struct Slot {
+    spec: Mutex<Option<Spec>>,
+    held: AtomicBool,
+    main_down: AtomicBool,
+}
+impl Slot {
+    const fn new() -> Self {
+        Slot { spec: Mutex::new(None), held: AtomicBool::new(false), main_down: AtomicBool::new(false) }
+    }
+    fn spec(&self) -> Option<Spec> {
+        self.spec.lock().ok().and_then(|g| g.clone())
+    }
+}
+static SLOTS: [Slot; 2] = [Slot::new(), Slot::new()];
+const AGENT: usize = 0;
+const DICT: usize = 1;
+
+/// 任何一个热键正按着
+fn any_held() -> bool {
+    SLOTS.iter().any(|s| s.held.load(Ordering::SeqCst))
 }
 
-static HELD: AtomicBool = AtomicBool::new(false);
-static MAIN_DOWN: AtomicBool = AtomicBool::new(false);
 static MOD_CTRL: AtomicBool = AtomicBool::new(false);
 static MOD_ALT: AtomicBool = AtomicBool::new(false);
 static MOD_SHIFT: AtomicBool = AtomicBool::new(false);
@@ -158,28 +174,42 @@ fn build_kb_spec(vk: u32) -> String {
     p.join("+")
 }
 
-fn fire_down() {
+fn fire_down(i: usize) {
     if PAUSED.load(Ordering::Relaxed) {
-        HELD.store(false, Ordering::SeqCst);
+        SLOTS[i].held.store(false, Ordering::SeqCst);
         return;
     }
-    crate::log::log("hotkey: down");
-    if let Some(app) = APP.get() {
-        crate::session::on_down(app.clone());
+    // 另一个热键正按着：这次当没按（两个功能不能同时录音）
+    if SLOTS.iter().enumerate().any(|(j, s)| j != i && s.held.load(Ordering::SeqCst)) {
+        SLOTS[i].held.store(false, Ordering::SeqCst);
+        crate::log::log(&format!("hotkey {i}: down ignored (the other hotkey is held)"));
+        return;
     }
-    spawn_watchdog();
-}
-fn fire_up() {
-    crate::log::log("hotkey: up");
+    crate::log::log(&format!("hotkey {i}: down"));
     if let Some(app) = APP.get() {
-        crate::session::on_up(app.clone());
+        if i == DICT {
+            crate::dictate::on_down(app.clone());
+        } else {
+            crate::session::on_down(app.clone());
+        }
+    }
+    spawn_watchdog(i);
+}
+fn fire_up(i: usize) {
+    crate::log::log(&format!("hotkey {i}: up"));
+    if let Some(app) = APP.get() {
+        if i == DICT {
+            crate::dictate::on_up(app.clone());
+        } else {
+            crate::session::on_up(app.clone());
+        }
     }
 }
 
 /// 热键里的**修饰键**（Ctrl/Alt/Shift/Win）现在是否都还按着（GetAsyncKeyState）。
 /// 注意：主键（如 Space）和鼠标侧键被我们的钩子吞掉了（return 1），系统根本不会记录它们的按下状态，
 /// GetAsyncKeyState 永远返回"没按"——所以只能查没被吞的修饰键；没有修饰键的热键不做兜底（靠 60 秒录音上限）。
-fn physically_down() -> bool {
+fn physically_down(i: usize) -> bool {
     #[cfg(windows)]
     let (c, a, s, w) = {
         use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
@@ -191,7 +221,7 @@ fn physically_down() -> bool {
         use crate::mac::{modifier_flags, FLAG_ALT, FLAG_CMD, FLAG_CTRL, FLAG_SHIFT};
         let f = modifier_flags();
         // macOS 在硬件层能查到主键本身（Windows 查不到被吞掉的键）：主键还按着就一定没松手，直接算"按着"
-        if let Some(Spec::Keyboard { vk, .. }) = spec_cell().lock().ok().and_then(|g| g.clone()) {
+        if let Some(Spec::Keyboard { vk, .. }) = SLOTS[i].spec() {
             if (0u16..128).any(|k| mac_vk(k) == Some(vk) && crate::mac::key_down(k)) {
                 return true;
             }
@@ -200,33 +230,32 @@ fn physically_down() -> bool {
     };
     #[cfg(not(any(windows, target_os = "macos")))]
     let (c, a, s, w) = (true, true, true, true);
-    match spec_cell().lock().ok().and_then(|g| g.clone()) {
+    match SLOTS[i].spec() {
         Some(Spec::Keyboard { ctrl, alt, shift, win, .. }) => (!ctrl || c) && (!alt || a) && (!shift || s) && (!win || w),
         _ => true,
     }
 }
 
-
 /// 兜底：低级钩子偶尔会漏掉"松开"事件（钩子超时、锁屏/UAC 期间松键等），录音就会一直不停。
 /// 按住期间每 100ms 看一次修饰键，连续 500ms 都没按着就当作已松开。
 /// （抓选区时我们会临时模拟松开 Alt 等，不到 500ms，不会误判。）
-fn spawn_watchdog() {
-    std::thread::spawn(|| {
+fn spawn_watchdog(i: usize) {
+    std::thread::spawn(move || {
         let mut up_since: Option<std::time::Instant> = None;
         loop {
             std::thread::sleep(std::time::Duration::from_millis(100));
-            if !HELD.load(Ordering::SeqCst) {
+            if !SLOTS[i].held.load(Ordering::SeqCst) {
                 return;
             }
-            if physically_down() {
+            if physically_down(i) {
                 up_since = None;
             } else {
                 let t = *up_since.get_or_insert_with(std::time::Instant::now);
                 if t.elapsed() > std::time::Duration::from_millis(500) {
-                    if HELD.swap(false, Ordering::SeqCst) {
-                        crate::log::log("hotkey: watchdog — missed key-up, releasing");
-                        MAIN_DOWN.store(false, Ordering::Relaxed);
-                        fire_up();
+                    if SLOTS[i].held.swap(false, Ordering::SeqCst) {
+                        crate::log::log(&format!("hotkey {i}: watchdog — missed key-up, releasing"));
+                        SLOTS[i].main_down.store(false, Ordering::Relaxed);
+                        fire_up(i);
                     }
                     return;
                 }
@@ -264,30 +293,34 @@ fn key_logic(vk: u32, down: bool) -> bool {
             let _ = tx.send(Ok(spec));
             return true;
         }
-    } else if let Some(Spec::Keyboard { ctrl, alt, shift, win, vk: target }) = spec_cell().lock().ok().and_then(|g| g.clone()) {
+        return false;
+    }
+    let mut swallow_any = false;
+    for i in 0..SLOTS.len() {
+        let Some(Spec::Keyboard { ctrl, alt, shift, win, vk: target }) = SLOTS[i].spec() else { continue };
         let mods_ok = MOD_CTRL.load(Ordering::Relaxed) == ctrl
             && MOD_ALT.load(Ordering::Relaxed) == alt
             && MOD_SHIFT.load(Ordering::Relaxed) == shift
             && MOD_WIN.load(Ordering::Relaxed) == win;
-        let was_held = HELD.load(Ordering::SeqCst);
+        let was_held = SLOTS[i].held.load(Ordering::SeqCst);
         let mut swallow = false;
         if vk == target {
             swallow = (down && mods_ok) || (!down && was_held);
-            MAIN_DOWN.store(down, Ordering::Relaxed);
+            SLOTS[i].main_down.store(down, Ordering::Relaxed);
         }
         if vk == target || is_modifier_vk(vk) {
-            let satisfied = MAIN_DOWN.load(Ordering::Relaxed) && mods_ok;
+            let satisfied = SLOTS[i].main_down.load(Ordering::Relaxed) && mods_ok;
             if satisfied && !was_held {
-                HELD.store(true, Ordering::SeqCst);
-                fire_down();
+                SLOTS[i].held.store(true, Ordering::SeqCst);
+                fire_down(i);
             } else if !satisfied && was_held {
-                HELD.store(false, Ordering::SeqCst);
-                fire_up();
+                SLOTS[i].held.store(false, Ordering::SeqCst);
+                fire_up(i);
             }
         }
-        return swallow;
+        swallow_any |= swallow;
     }
-    false
+    swallow_any
 }
 
 /// 鼠标侧键的判定（button：1 = 后退键，2 = 前进键）。返回 true = 吞掉。
@@ -302,15 +335,19 @@ fn mouse_logic(button: u16, down: bool) -> bool {
             let _ = tx.send(Ok(spec));
             return true;
         }
-    } else if matches!(spec_cell().lock().ok().and_then(|g| g.clone()), Some(Spec::Mouse(b)) if b == button) {
-        if down {
-            if !HELD.swap(true, Ordering::SeqCst) {
-                fire_down();
+        return false;
+    }
+    for i in 0..SLOTS.len() {
+        if matches!(SLOTS[i].spec(), Some(Spec::Mouse(b)) if b == button) {
+            if down {
+                if !SLOTS[i].held.swap(true, Ordering::SeqCst) {
+                    fire_down(i);
+                }
+            } else if SLOTS[i].held.swap(false, Ordering::SeqCst) {
+                fire_up(i);
             }
-        } else if HELD.swap(false, Ordering::SeqCst) {
-            fire_up();
+            return true;
         }
-        return true;
     }
     false
 }
@@ -439,7 +476,7 @@ fn on_tap(ev: crate::mac::TapEvent) -> bool {
         TapEvent::Key { keycode, down, flags } => {
             // 热键按住期间，普通按键事件（主键的自动连发、别的键）自带的修饰键标志不可信——
             // 刚注入过 ⌘C 时它可能短暂缺掉 Option / Control。这期间只认 flagsChanged 事件（真的按下 / 松开了修饰键）。
-            if !HELD.load(Ordering::SeqCst) {
+            if !any_held() {
                 set_mods(flags);
             }
             match mac_vk(keycode) {
@@ -466,9 +503,18 @@ fn on_tap(ev: crate::mac::TapEvent) -> bool {
     }
 }
 
+fn set_slot(i: usize, spec: &str) {
+    *SLOTS[i].spec.lock().unwrap() = parse_spec(spec);
+    SLOTS[i].held.store(false, Ordering::SeqCst);
+    SLOTS[i].main_down.store(false, Ordering::Relaxed);
+}
+/// 说即办的热键
 pub fn set_spec(spec: &str) {
-    *spec_cell().lock().unwrap() = parse_spec(spec);
-    HELD.store(false, Ordering::SeqCst);
+    set_slot(AGENT, spec);
+}
+/// 语音输入的热键（空 = 不启用）
+pub fn set_input_spec(spec: &str) {
+    set_slot(DICT, spec);
 }
 
 pub fn set_paused(p: bool) {

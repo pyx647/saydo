@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listenSync } from "../lib/transport";
 import {
-  AudioLines, Bot, Brain, CheckCircle2, CircleAlert, Download, History, Info, Keyboard, Loader2, MessageSquare, MousePointerClick, ListTodo, Play, Plus, ShieldCheck, SlidersHorizontal, Trash2, XCircle,
+  AudioLines, Bot, Brain, CheckCircle2, CircleAlert, Download, History, Info, Keyboard, Loader2, MessageSquare, MousePointerClick, ListTodo, Mic, Play, Plus, ShieldCheck, SlidersHorizontal, Trash2, XCircle,
 } from "lucide-react";
 import Md from "../lib/Md";
 import { api, BACKEND_NAMES, type ApiCfg, type CliCfg, type CliInfo, type Config, type Convo, type HistoryEntry, type Todo } from "../lib/api";
 
-type Tab = "general" | "backend" | "voice" | "memory" | "todo" | "safety" | "convo" | "history" | "about";
+type Tab = "general" | "backend" | "voice" | "dictate" | "memory" | "todo" | "safety" | "convo" | "history" | "about";
 const TABS: { id: Tab; label: string; icon: React.ReactNode }[] = [
   { id: "general", label: "常规", icon: <SlidersHorizontal size={16} /> },
   { id: "backend", label: "后端", icon: <Bot size={16} /> },
   { id: "voice", label: "语音", icon: <AudioLines size={16} /> },
+  { id: "dictate", label: "语音输入", icon: <Mic size={16} /> },
   { id: "memory", label: "记忆", icon: <Brain size={16} /> },
   { id: "todo", label: "待办", icon: <ListTodo size={16} /> },
   { id: "safety", label: "权限与安全", icon: <ShieldCheck size={16} /> },
@@ -104,6 +105,69 @@ function hotkeyParts(spec: string): string[] {
   if (spec === "Mouse:XButton2") return ["鼠标侧键 2（前进键）"];
   const parts = spec.split("+");
   return IS_MAC ? parts.map((p) => MAC_KEYS[p] ?? p) : parts;
+}
+
+function Dictate({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => void }) {
+  const [rec, setRec] = useState(false);
+  const [err, setErr] = useState("");
+  const record = async () => {
+    setRec(true); setErr("");
+    try { patch({ inputHotkey: await api.recordHotkey() }); } catch (e) { setErr(String(e)); }
+    setRec(false);
+  };
+  const api2 = cfg.dictFixApi;
+  const clash = !!cfg.inputHotkey && cfg.inputHotkey === cfg.hotkey;
+  return (
+    <>
+      <Card title="语音输入快捷键" desc="按住说话，松开后，识别出的文字会直接打到光标所在的输入框里（任何程序都行）。和「说即办」是两个独立的键，互不影响。">
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {rec ? (
+            <span className="keycap" style={{ borderColor: "var(--accent)", color: "var(--accent)" }}><Loader2 size={14} className="spin" style={{ marginRight: 6 }} />请按下新的组合键或鼠标侧键…</span>
+          ) : cfg.inputHotkey ? (
+            hotkeyParts(cfg.inputHotkey).map((k, i) => (
+              <span key={i} style={{ display: "contents" }}>
+                {i > 0 && <span style={{ color: "var(--muted)" }}>+</span>}
+                <span className="keycap">{k}</span>
+              </span>
+            ))
+          ) : (
+            <span style={{ color: "var(--muted)", fontSize: 13 }}>未启用</span>
+          )}
+          <button className="s-btn" onClick={record} disabled={rec} style={{ marginLeft: "auto" }}><Keyboard size={14} /> 重新录制</button>
+          <button className="s-btn" onClick={() => patch({ inputHotkey: "Mouse:XButton1" })}><MousePointerClick size={14} /> 侧键 1</button>
+          <button className="s-btn" onClick={() => patch({ inputHotkey: "Mouse:XButton2" })}><MousePointerClick size={14} /> 侧键 2</button>
+          <button className="s-btn" onClick={() => patch({ inputHotkey: "" })}>关闭</button>
+        </div>
+        <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 8 }}>说即办现在用的键：{hotkeyParts(cfg.hotkey).join(" + ")}</div>
+        {clash && <div style={{ color: "var(--danger)", fontSize: 12.5, marginTop: 6 }}>这个键和「说即办」是同一个键，语音输入不会生效，请换一个。</div>}
+        {err && <div style={{ color: "var(--danger)", fontSize: 12.5, marginTop: 6 }}>{err}</div>}
+      </Card>
+      <Card title="识别后要不要校正" desc="语音识别本身已经比较准。「校正」是识别完再让一个便宜的小模型改一遍同音字、专有名词、标点和口头禅；代价是多等约 0.5～1 秒，并且你说的话会发到你填的模型接口。">
+        <Seg
+          value={cfg.dictFix ? "fix" : "raw"}
+          options={[{ v: "raw", label: "不校正（最快，推荐）" }, { v: "fix", label: "小模型校正" }]}
+          onChange={(v) => patch({ dictFix: v === "fix" })}
+        />
+        {cfg.dictFix && (
+          <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
+            <Field label="API Key（留空 = 借用「后端 → OpenAI」或云端语音里已经填的）">
+              <input className="s-input" type="password" autoComplete="off" value={api2.apiKey} onChange={(e) => patch({ dictFixApi: { ...api2, apiKey: e.target.value } })} placeholder="sk-…" />
+            </Field>
+            <Field label="模型（默认 gpt-6-luna；接口报「模型不存在」就改成你账号里有的便宜小模型）">
+              <input className="s-input" value={api2.model} onChange={(e) => patch({ dictFixApi: { ...api2, model: e.target.value } })} />
+            </Field>
+            <Field label="Base URL（OpenAI 兼容接口）">
+              <input className="s-input" value={api2.baseUrl} onChange={(e) => patch({ dictFixApi: { ...api2, baseUrl: e.target.value } })} />
+            </Field>
+            <Field label={`最多等多久：${(cfg.dictFixTimeoutMs / 1000).toFixed(1)} 秒（超时或出错就直接用识别原文，不会卡住输入）`}>
+              <input type="range" min={1000} max={8000} step={500} value={cfg.dictFixTimeoutMs} onChange={(e) => patch({ dictFixTimeoutMs: Number(e.target.value) })} />
+            </Field>
+            <div style={{ fontSize: 12, color: "var(--muted)" }}>没有填 API Key 时，即使选了「校正」也会直接用识别原文。Key 只保存在本机的 SayDo 配置里。</div>
+          </div>
+        )}
+      </Card>
+    </>
+  );
 }
 
 function General({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => void }) {
@@ -634,6 +698,7 @@ export default function Settings() {
         {tab === "general" && <General cfg={cfg} patch={patch} />}
         {tab === "backend" && <Backend cfg={cfg} patch={patch} />}
         {tab === "voice" && <Voice cfg={cfg} patch={patch} />}
+        {tab === "dictate" && <Dictate cfg={cfg} patch={patch} />}
         {tab === "memory" && <Memory cfg={cfg} patch={patch} />}
         {tab === "todo" && <TodoTab />}
         {tab === "safety" && <Safety cfg={cfg} patch={patch} />}

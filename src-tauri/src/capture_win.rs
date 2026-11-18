@@ -209,6 +209,37 @@ pub fn paste_back(hwnd: isize, text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 语音输入：把文字打到光标处。用剪贴板 + Ctrl+V，粘完把用户原来剪贴板里的文字还回去。
+/// 热键如果带 Ctrl / Alt / Shift / Win，松开热键那一刻这些键可能还没抬起，直接发 Ctrl+V 会变成别的组合键：先等它们都抬起（最多 1.5 秒）。
+pub fn paste_text(hwnd: isize, text: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SetForegroundWindow};
+    let prev = clipboard_win::get_clipboard_string().ok();
+    clipboard_win::set_clipboard_string(text).map_err(|e| format!("写剪贴板失败: {e}"))?;
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(1500) {
+        let down = |vk: i32| unsafe { (GetAsyncKeyState(vk) as u16) & 0x8000 != 0 };
+        if !(down(0x10) || down(0x11) || down(0x12) || down(0x5B) || down(0x5C)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    unsafe {
+        // 面板不抢焦点，前台一般还是原来的输入框；只有被切走了才切回去
+        if hwnd != 0 && GetForegroundWindow().0 as isize != hwnd {
+            let _ = SetForegroundWindow(HWND(hwnd as *mut core::ffi::c_void));
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    }
+    send_keys(&[(VK_CONTROL, false), (VK_V, false), (VK_V, true), (VK_CONTROL, true)]);
+    if let Some(p) = prev {
+        std::thread::sleep(Duration::from_millis(250)); // 等目标程序读走剪贴板再还原
+        let _ = clipboard_win::set_clipboard_string(&p);
+    }
+    Ok(())
+}
+
 // ───────────────────────── Office：前台打开的是哪份文档 ─────────────────────────
 
 const PPT_SCRIPT: &str = r#"

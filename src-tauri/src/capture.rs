@@ -56,12 +56,15 @@ mod imp {
     pub fn paste_back(_hwnd: isize, _text: &str) -> Result<(), String> {
         Err("这个系统不支持".into())
     }
+    pub fn paste_text(_hwnd: isize, _text: &str) -> Result<(), String> {
+        Err("这个系统不支持".into())
+    }
     pub fn office_context(_fg: &FgInfo) -> Option<String> {
         let _ = super::describe_doc;
         None
     }
 }
-pub use imp::{cursor_xy, foreground, grab_selection, office_context, paste_back};
+pub use imp::{cursor_xy, foreground, grab_selection, office_context, paste_back, paste_text};
 
 // ───────────────────────── 截屏 ─────────────────────────
 
