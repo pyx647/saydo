@@ -43,6 +43,8 @@ pub struct Config {
     pub dict_fix_api: ApiCfg,
     /// 校正最多等多久（毫秒），超时就直接用原始识别结果，绝不卡住输入
     pub dict_fix_timeout_ms: u32,
+    /// 校正请求跳过 HTTPS 证书验证（不安全：同一网络上的人能读到 Key 和你说的话）。默认关；只有网络代理的证书系统也不信任时才开
+    pub dict_fix_insecure: bool,
     /// "claude" | "codex" | "agy" | "openai"
     pub backend: String,
     /// 语音语言 auto|zh|en|ja|ko|yue
@@ -121,6 +123,7 @@ impl Default for Config {
             dict_fix: false,
             dict_fix_api: ApiCfg { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "gpt-6-luna".into() },
             dict_fix_timeout_ms: 3000,
+            dict_fix_insecure: false,
             backend: "claude".into(),
             lang: "auto".into(),
             stt_engine: "local".into(),

@@ -43,6 +43,7 @@ export type Config = {
   dictFix: boolean;
   dictFixApi: ApiCfg;
   dictFixTimeoutMs: number;
+  dictFixInsecure: boolean;
   backend: "claude" | "codex" | "agy" | "openai";
   lang: string;
   sttEngine: "local" | "cloud";

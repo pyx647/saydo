@@ -60,7 +60,10 @@ pub async fn run(_app: &AppHandle, cfg: &Config, inp: &RunInput, sink: &Sink) ->
     });
     let url = format!("{}/chat/completions", c.base_url.trim_end_matches('/'));
     sink.step(&format!("调用 {}…", c.model));
-    let resp = reqwest::Client::new()
+    let resp = reqwest::Client::builder()
+        .use_native_tls()
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
         .post(&url)
         .bearer_auth(c.api_key.trim())
         .json(&body)

@@ -28,7 +28,8 @@ base64 = "0.22"
 image = "0.25"
 xcap = "0.9"
 tiny_http = "0.12"
-ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+ureq = { version = "2", default-features = false, features = ["json", "tls", "native-tls"] }
+native-tls = "0.2"
 rfd = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 

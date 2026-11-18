@@ -449,7 +449,8 @@ pub fn transcribe_cloud(cfg: &crate::config::ApiCfg, pcm: &[f32], lang: &str) ->
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
     let url = format!("{}/audio/transcriptions", cfg.base_url.trim_end_matches('/'));
-    let resp = ureq::post(&url)
+    let resp = crate::net::agent()
+        .post(&url)
         .set("Authorization", &format!("Bearer {}", cfg.api_key.trim()))
         .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
         .timeout(std::time::Duration::from_secs(60))

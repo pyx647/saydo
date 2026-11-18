@@ -8,6 +8,7 @@ mod dictate;
 mod history;
 mod hotkey;
 mod log;
+mod net;
 #[cfg(target_os = "macos")]
 mod mac;
 mod mcp;
@@ -118,7 +119,7 @@ async fn stt_download_model(app: AppHandle) -> Result<(), String> {
     use std::io::Write;
     let dir = stt::model_dir(&app);
     let base = "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main";
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder().use_native_tls().build().unwrap_or_else(|_| reqwest::Client::new());
     for name in ["tokens.txt", "model.int8.onnx"] {
         let dest = dir.join(name);
         if dest.exists() {

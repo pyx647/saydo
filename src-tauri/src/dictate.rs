@@ -188,11 +188,13 @@ pub fn on_up(app: AppHandle) {
         }
 
         // 小模型校正：失败 / 超时 / 结果可疑都退回原文，输入绝不卡住
+        let mut fix_err: Option<String> = None;
         let (text, note) = if cfg.dict_fix && !cfg.dict_fix_api_resolved().api_key.trim().is_empty() {
             match fix(&cfg, &raw, &d.exe, &d.title) {
                 Ok(t) => (t, "fixed"),
                 Err(e) => {
                     crate::log::log(&format!("dictate {}: fix skipped: {e}", d.id));
+                    fix_err = Some(e);
                     (raw.clone(), "raw (fix failed)")
                 }
             }
@@ -211,6 +213,19 @@ pub fn on_up(app: AppHandle) {
             return;
         }
         match capture::paste_text(d.hwnd, &text) {
+            Ok(()) if fix_err.is_some() && !d.silent => {
+                // 文字已经打进去了；再把「校正没成功」亮一下（几秒后自己收起），免得以为校正在起作用
+                let e = fix_err.unwrap_or_default();
+                ui::emit(&app, json!({ "phase": "heard", "text": format!("校正没成功，已直接用识别原文（{}）", e.chars().take(80).collect::<String>()) }));
+                let (app5, id) = (app.clone(), d.id);
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(3500));
+                    if SEQ.load(Ordering::SeqCst) == id && !ui::ask_pending() {
+                        ui::hide_panel(&app5);
+                        ui::emit(&app5, json!({ "phase": "idle" }));
+                    }
+                });
+            }
             Ok(()) => finish_quiet(&app),
             Err(e) => {
                 if !d.silent {
@@ -232,11 +247,6 @@ const FIX_SYSTEM: &str = "你是「语音输入」的校对器。用户用语音
 5. 参考「用户信息」和「当前窗口」判断专有名词和领域术语（人名、单位、软件名、物种名、基因名）。\n\
 6. 原文已经通顺正确就原样输出。";
 
-fn http() -> &'static ureq::Agent {
-    static A: OnceLock<ureq::Agent> = OnceLock::new();
-    A.get_or_init(|| ureq::AgentBuilder::new().build()) // 复用连接：第二次起省掉握手
-}
-
 fn fix(cfg: &config::Config, raw: &str, exe: &str, title: &str) -> Result<String, String> {
     let api = cfg.dict_fix_api_resolved();
     let url = format!("{}/chat/completions", api.base_url.trim_end_matches('/'));
@@ -254,7 +264,8 @@ fn fix(cfg: &config::Config, raw: &str, exe: &str, title: &str) -> Result<String
         "messages": [ { "role": "system", "content": FIX_SYSTEM }, { "role": "user", "content": user } ],
     });
     let ms = cfg.dict_fix_timeout_ms.clamp(500, 15000) as u64;
-    let resp = http()
+    let client = if cfg.dict_fix_insecure { crate::net::agent_insecure() } else { crate::net::agent() };
+    let resp = client
         .post(&url)
         .set("Authorization", &format!("Bearer {}", api.api_key.trim()))
         .timeout(Duration::from_millis(ms))
