@@ -131,6 +131,8 @@ html.panel-root.tauri-transparent, html.panel-root.tauri-transparent body { back
 .btn-danger { background: rgba(239, 68, 68, 0.16); color: #ff9a9a; border-color: rgba(239, 68, 68, 0.3); }
 .iconbtn { width: 28px; height: 28px; padding: 0; border-radius: 8px; }
 .spin { animation: spin 0.9s linear infinite; }
+.dict-pulse { animation: dict-pulse 1.1s ease-in-out infinite; }
+@keyframes dict-pulse { 50% { opacity: 0.35; transform: scale(1.18); } }
 @keyframes spin { to { transform: rotate(360deg); } }
 .dots::after { content: ""; animation: dots 1.2s steps(4, end) infinite; }
 @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }

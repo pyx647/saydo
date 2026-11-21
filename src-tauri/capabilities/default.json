@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capabilities for all SayDo windows",
-  "windows": ["panel", "settings"],
+  "windows": ["panel", "settings", "dictate"],
   "permissions": [
     "core:default",
     "core:event:default",

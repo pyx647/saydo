@@ -92,7 +92,7 @@ pub fn emit_error(app: &AppHandle, msg: &str) {
 // ───────────────────────── 窗口 ─────────────────────────
 
 #[cfg(windows)]
-fn set_noactivate(w: &tauri::WebviewWindow, on: bool) {
+pub(crate) fn set_noactivate(w: &tauri::WebviewWindow, on: bool) {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW};
     if let Ok(h) = w.hwnd() {
@@ -111,7 +111,7 @@ fn set_noactivate(w: &tauri::WebviewWindow, on: bool) {
 /// macOS：没有 WS_EX_NOACTIVATE。面板窗口设成"不能成为 key window"，再加上 App 是不进 Dock 的辅助程序（Accessory），
 /// 显示面板就不会把键盘焦点从原程序手里抢走；需要交互时再放开。
 #[cfg(not(windows))]
-fn set_noactivate(w: &tauri::WebviewWindow, on: bool) {
+pub(crate) fn set_noactivate(w: &tauri::WebviewWindow, on: bool) {
     let _ = w.set_focusable(!on);
 }
 
@@ -150,7 +150,7 @@ static MON_PT: Mutex<(i32, i32)> = Mutex::new((0, 0));
 static LAYOUT: Mutex<(f64, f64)> = Mutex::new((380.0, 70.0));
 use std::sync::atomic::AtomicBool;
 
-fn monitor_at(w: &tauri::WebviewWindow, pt: (i32, i32)) -> Option<tauri::Monitor> {
+pub(crate) fn monitor_at(w: &tauri::WebviewWindow, pt: (i32, i32)) -> Option<tauri::Monitor> {
     let mons = w.available_monitors().ok()?;
     mons.iter()
         .find(|m| {
@@ -291,7 +291,6 @@ pub fn panel_focus(app: AppHandle) {
 #[tauri::command]
 pub fn panel_hide(app: AppHandle) {
     crate::session::cancel_current(&app);
-    crate::dictate::cancel();
     hide_panel(&app);
     emit(&app, json!({ "phase": "idle" }));
 }

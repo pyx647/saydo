@@ -1,13 +1,14 @@
 //! 语音输入（听写）：按住第二个热键说话，松开后把「识别 + 小模型校正」后的文字直接打到光标处。
-//! 和说即办（session.rs）互不干扰：各自一个热键槽（见 hotkey.rs）。
+//! 和说即办（session.rs）完全分开：各自一个热键槽（见 hotkey.rs），各自的提示窗口（见 dictwin.rs）——
+//! 说即办在干活、面板被占着的时候，照样能同时听写。
 //!
-//! 流程：按下 → 开始录音（面板空着就显示小条 + 实时字幕；面板正被别的任务占用就静默听写，不打断它）
+//! 流程：按下 → 开始录音（自己的小提示条显示"正在听" + 实时字幕）
 //!       松开 → 本地 SenseVoice 识别 → 小模型校正（同音字 / 专有名词 / 标点 / 口头禅；超时或失败就用原文）→ 粘贴到原来的输入框，剪贴板里原来的文字会还回去。
 
-use crate::{audio, capture, config, stt, ui};
+use crate::{audio, capture, config, dictwin, stt};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
@@ -16,89 +17,87 @@ struct Dict {
     hwnd: isize,
     exe: String,
     title: String,
-    /// 面板正被别的任务占着：不弹自己的提示，静默听写
-    silent: bool,
     rec: Mutex<Option<audio::Recorder>>,
     cancelled: AtomicBool,
 }
 
-static CUR: OnceLock<Mutex<Option<Arc<Dict>>>> = OnceLock::new();
+static CUR: std::sync::OnceLock<Mutex<Option<Arc<Dict>>>> = std::sync::OnceLock::new();
 fn cur() -> &'static Mutex<Option<Arc<Dict>>> {
     CUR.get_or_init(|| Mutex::new(None))
 }
 static SEQ: AtomicU64 = AtomicU64::new(0);
-/// 面板现在是不是听写自己占着（值 = 占着它的那一次听写的编号，0 = 没有）。
-/// 以前用"面板可见就静默"判断，听写自己留在面板上的提示（比如"校正没成功"）会被下一次听写当成"别的任务在用"，
-/// 结果谁都不去收，面板就一直挂在那里。
-static OWN: AtomicU64 = AtomicU64::new(0);
+/// 正在进行（录音 / 识别 / 校正 / 粘贴）的那一次听写的编号，0 = 没有。Esc 只在它不为 0 时才取消听写。
+static ACTIVE: AtomicU64 = AtomicU64::new(0);
 
-/// 说即办要用面板了：听写不再认为它是自己的
-pub fn release_panel() {
-    OWN.store(0, Ordering::SeqCst);
+/// 现在是不是有一次听写正在进行（hotkey.rs 用它决定 Esc 要不要取消听写）
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::SeqCst) != 0
 }
-fn mine(d: &Dict) -> bool {
-    !d.silent && OWN.load(Ordering::SeqCst) == d.id
-}
-/// 听写用完面板：还是自己占着就收起来（中间被下一次听写 / 说即办接管了就不要碰）
-fn give_back(app: &AppHandle, d: &Dict) {
-    if mine(d) {
-        OWN.store(0, Ordering::SeqCst);
-        ui::hide_panel(app);
-        ui::emit(app, json!({ "phase": "idle" }));
+
+/// 这次听写结束了：没被下一次取代就把提示条收起来
+fn finish(app: &AppHandle, d: &Dict) {
+    if ACTIVE.compare_exchange(d.id, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+        dictwin::hide(app);
     }
 }
 
-/// 给用户看一条提示（报错卡），几秒后自己收起；中间被下一次听写 / 说即办接管了就不收
+/// 给用户看一条提示（红色），几秒后自己收起；中间又开始了新的一次听写就不收
 fn notice(app: &AppHandle, d: &Arc<Dict>, msg: &str) {
-    ui::emit_error(app, msg);
-    let (app2, d2) = (app.clone(), d.clone());
+    let _ = ACTIVE.compare_exchange(d.id, 0, Ordering::SeqCst, Ordering::SeqCst);
+    dictwin::emit(app, json!({ "phase": "error", "message": msg }));
+    let (app2, id) = (app.clone(), d.id);
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(4000));
-        give_back(&app2, &d2);
+        if SEQ.load(Ordering::SeqCst) == id {
+            dictwin::hide(&app2);
+        }
     });
 }
 
-/// Esc / 关闭按钮：放弃正在进行的听写（丢掉录音，已经在校正 / 粘贴的也不再粘）
-pub fn cancel() {
-    OWN.store(0, Ordering::SeqCst);
+/// Esc：放弃正在进行的听写（丢掉录音，已经在校正 / 粘贴的也不再粘）
+pub fn cancel(app: &AppHandle) {
     if let Some(d) = cur().lock().unwrap().as_ref() {
         d.cancelled.store(true, Ordering::SeqCst);
         d.rec.lock().unwrap().take();
+        ACTIVE.store(0, Ordering::SeqCst);
+        crate::log::log(&format!("dictate {}: cancelled", d.id));
     }
+    dictwin::hide(app);
 }
 
 // ───────────────────────── 按下 ─────────────────────────
 
 pub fn on_down(app: AppHandle) {
     let id = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    ACTIVE.store(id, Ordering::SeqCst);
     std::thread::spawn(move || {
         let fg = capture::foreground();
-        // 面板开着、而且不是听写自己留下的 = 别的任务在用（说即办的进度 / 结果卡）：静默听写，不去动它
-        let silent = ui::panel_visible(&app) && OWN.load(Ordering::SeqCst) == 0;
-        if !silent {
-            OWN.store(id, Ordering::SeqCst);
-        }
         let d = Arc::new(Dict {
             id,
             hwnd: fg.hwnd,
             exe: fg.exe.clone(),
             title: fg.title.clone(),
-            silent,
             rec: Mutex::new(None),
             cancelled: AtomicBool::new(false),
         });
-        crate::log::log(&format!("dictate {id}: down, fg={} silent={silent}", fg.exe));
+        crate::log::log(&format!("dictate {id}: down, fg={}", fg.exe));
+        // 先亮出自己的提示条：说即办在干活也不影响
+        dictwin::show(&app, capture::cursor_xy());
+        dictwin::emit(&app, json!({ "phase": "listening" }));
         match audio::start(app.clone()) {
             Ok(r) => *d.rec.lock().unwrap() = Some(r),
             Err(e) => {
-                if !silent {
-                    ui::show_panel_at(&app, capture::cursor_xy());
-                    ui::emit_error(&app, &e);
-                }
+                notice(&app, &d, &e);
                 return;
             }
         }
         *cur().lock().unwrap() = Some(d.clone());
+        if UP.load(Ordering::SeqCst) == id {
+            // 松开比录音启动还早（很快的点按）：补做这次松开
+            let app_up = app.clone();
+            std::thread::spawn(move || process_up(app_up));
+            return;
+        }
         {
             let cfg = config::get();
             if cfg.dict_fix && !cfg.dict_fix_api_resolved().api_key.trim().is_empty() {
@@ -115,14 +114,8 @@ pub fn on_down(app: AppHandle) {
         }
         let app2 = app.clone();
         std::thread::spawn(move || stt::preload(&app2)); // 趁用户说话的时间加载语音模型
-        if !silent {
-            ui::show_panel_at(&app, capture::cursor_xy());
-            ui::interactive(&app, false); // 不抢焦点；Esc 可取消
-            let ctx = ui::CtxView { kind: "none".into(), label: "语音输入".into(), app: fg.exe.clone(), title: fg.title.clone(), ..Default::default() };
-            ui::emit(&app, json!({ "phase": "listening", "followUp": false, "ctx": ctx }));
-            let (app3, d3) = (app.clone(), d.clone());
-            std::thread::spawn(move || caption_loop(app3, d3));
-        }
+        let (app3, d3) = (app.clone(), d.clone());
+        std::thread::spawn(move || caption_loop(app3, d3));
         // 最长录 60 秒：到点自动当作松开，避免漏掉松开事件时一直录下去
         let (app4, d4) = (app.clone(), d.clone());
         std::thread::spawn(move || {
@@ -166,7 +159,7 @@ fn caption_loop(app: AppHandle, d: Arc<Dict>) {
         if let Ok(t) = stt::transcribe(&app, &pcm, stt::lang_id(&cfg.lang)) {
             let t = t.trim();
             if !t.is_empty() && d.rec.lock().unwrap().is_some() {
-                ui::emit(&app, json!({ "phase": "caption", "text": t }));
+                dictwin::emit(&app, json!({ "phase": "caption", "text": t }));
             }
         }
     }
@@ -174,8 +167,16 @@ fn caption_loop(app: AppHandle, d: Arc<Dict>) {
 
 // ───────────────────────── 松开 ─────────────────────────
 
+/// 最近一次「松开」时的听写编号：点按太快、松开比"开始录音"还早到时，on_down 靠它补做一次松开，免得提示条一直挂着
+static UP: AtomicU64 = AtomicU64::new(0);
+
 pub fn on_up(app: AppHandle) {
-    std::thread::spawn(move || {
+    UP.store(SEQ.load(Ordering::SeqCst), Ordering::SeqCst);
+    std::thread::spawn(move || process_up(app));
+}
+
+fn process_up(app: AppHandle) {
+    {
         let Some(d) = cur().lock().unwrap().clone() else { return };
         let Some(rec) = d.rec.lock().unwrap().take() else { return };
         let t0 = Instant::now();
@@ -183,22 +184,17 @@ pub fn on_up(app: AppHandle) {
         let secs = pcm.len() as f32 / 16000.0;
         crate::log::log(&format!("dictate {}: recorder stopped, {secs:.1}s of audio", d.id));
         let cfg = config::get();
-        let finish_quiet = |app: &AppHandle| give_back(app, &d);
 
         // 短按（<0.3s）：误触，什么都不做
         if pcm.len() < 16000 * 3 / 10 {
-            finish_quiet(&app);
+            finish(&app, &d);
             return;
         }
         if audio::is_silent(&pcm) {
-            if mine(&d) {
-                notice(&app, &d, "没有录到任何声音：请检查麦克风权限，并确认输入设备没有静音");
-            }
+            notice(&app, &d, "没有录到任何声音：请检查麦克风权限，并确认输入设备没有静音");
             return;
         }
-        if mine(&d) {
-            ui::emit(&app, json!({ "phase": "transcribing" }));
-        }
+        dictwin::emit(&app, json!({ "phase": "transcribing" }));
         audio::normalize(&mut pcm);
         let r = if cfg.stt_engine == "cloud" {
             stt::transcribe_cloud(&cfg.cloud_stt, &pcm, &cfg.lang)
@@ -210,16 +206,12 @@ pub fn on_up(app: AppHandle) {
         let raw = match r {
             Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
             Ok(_) => {
-                if mine(&d) {
-                    notice(&app, &d, "没听清，请再按住说一次");
-                }
+                notice(&app, &d, "没听清，请再按住说一次");
                 return;
             }
             Err(e) => {
                 crate::log::log(&format!("dictate {}: transcribe error: {e}", d.id));
-                if mine(&d) {
-                    notice(&app, &d, &e);
-                }
+                notice(&app, &d, &e);
                 return;
             }
         };
@@ -227,13 +219,11 @@ pub fn on_up(app: AppHandle) {
         if d.cancelled.load(Ordering::SeqCst) {
             return;
         }
-        if mine(&d) {
-            ui::emit(&app, json!({ "phase": "caption", "text": &raw, "final": true }));
-        }
 
         // 小模型校正：失败 / 超时 / 结果可疑都退回原文，输入绝不卡住
         let mut fix_err: Option<String> = None;
         let (text, note) = if cfg.dict_fix && !cfg.dict_fix_api_resolved().api_key.trim().is_empty() {
+            dictwin::emit(&app, json!({ "phase": "fixing" }));
             match fix(&cfg, &raw, &d.exe, &d.title) {
                 Ok(t) => {
                     let note = if t == raw { "fixed (no change needed)" } else { "fixed (text changed)" };
@@ -260,19 +250,14 @@ pub fn on_up(app: AppHandle) {
             return;
         }
         match capture::paste_text(d.hwnd, &text) {
-            Ok(()) if fix_err.is_some() && mine(&d) => {
-                // 文字已经打进去了；再把「校正没成功」亮几秒（用报错卡，不要冒充"执行中"），然后自己收起
-                let e = fix_err.unwrap_or_default();
-                notice(&app, &d, &format!("校正没成功，已直接用识别原文：{}", e.chars().take(90).collect::<String>()));
-            }
-            Ok(()) => finish_quiet(&app),
-            Err(e) => {
-                if mine(&d) {
-                    notice(&app, &d, &e);
-                }
-            }
+            Ok(()) => match fix_err {
+                // 文字已经打进去了；再把「校正没成功」亮几秒，免得以为校正在起作用
+                Some(e) => notice(&app, &d, &format!("校正没成功，已直接用识别原文：{}", e.chars().take(90).collect::<String>())),
+                None => finish(&app, &d),
+            },
+            Err(e) => notice(&app, &d, &e),
         }
-    });
+    }
 }
 
 // ───────────────────────── 校正 ─────────────────────────

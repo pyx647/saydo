@@ -267,6 +267,14 @@ fn spawn_watchdog(i: usize) {
 /// 键盘事件的判定（两个平台共用）。调用前修饰键状态（MOD_*）必须已经更新好。
 /// vk 是 Windows 虚拟键码；返回 true = 吞掉这个按键，不让前台程序收到。
 fn key_logic(vk: u32, down: bool) -> bool {
+    // 语音输入正在进行（录音 / 识别 / 校正）时按 Esc：只取消这次听写，不动说即办的任务
+    if down && vk == 0x1B && crate::dictate::active() {
+        if let Some(app) = APP.get() {
+            let app = app.clone();
+            std::thread::spawn(move || crate::dictate::cancel(&app));
+        }
+        return true;
+    }
     // 聆听 / 转写 / 执行中按 Esc：取消整个任务（此时面板不抢焦点，收不到按键，所以放在全局钩子里）
     if down && vk == 0x1B && crate::ui::esc_cancellable() {
         if let Some(app) = APP.get() {

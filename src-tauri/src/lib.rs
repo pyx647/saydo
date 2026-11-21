@@ -5,6 +5,7 @@ mod capture;
 mod config;
 mod convo;
 mod dictate;
+mod dictwin;
 mod history;
 mod hotkey;
 mod log;
@@ -236,6 +237,7 @@ pub fn run() {
             autostart_get,
             autostart_set,
             ui::panel_hide,
+            dictwin::dict_state,
             ui::ask_reply,
             ui::folder_suggestions,
             ui::browse_folder,
@@ -269,6 +271,7 @@ pub fn run() {
             hotkey::install(&handle);
             bridge::start(&handle);
             todos::start(&handle); // 待办定时提醒：纯本地后台线程
+            dictwin::warm(&handle); // 语音输入的小提示条窗口：后台先建好
 
             // 托盘
             let m_settings = MenuItem::with_id(app, "settings", "设置 / 历史", true, None::<&str>)?;
