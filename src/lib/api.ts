@@ -41,6 +41,7 @@ export type Config = {
   hotkey: string;
   inputHotkey: string;
   dictFix: boolean;
+  workFix: boolean;
   dictFixApi: ApiCfg;
   dictFixTimeoutMs: number;
   dictFixInsecure: boolean;

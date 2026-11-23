@@ -273,6 +273,9 @@ pub fn on_down(app: AppHandle) {
             std::thread::spawn(move || caption_loop(app2, s2));
             let app3 = app.clone();
             std::thread::spawn(move || stt::preload(&app3)); // 趁用户说话的时间加载语音模型
+            if config::get().work_fix {
+                crate::dictate::prewarm_fix();
+            }
         }
         if !from_self || !ui::panel_visible(&app) {
             ui::show_panel_at(&app, cursor);
@@ -358,8 +361,20 @@ pub fn on_up(app: AppHandle) {
         }
         match r {
             Ok(t) if !t.trim().is_empty() => {
-                ui::emit(&app, json!({ "phase": "caption", "text": t.trim(), "final": true }));
-                run_instruction(&app, s, t.trim().to_string())
+                let mut text = t.trim().to_string();
+                // 小模型校正（同音字 / 专有名词 / 标点 / 口头禅）：失败或超时就用识别原文，绝不耽误办事
+                if cfg.work_fix && !cfg.dict_fix_api_resolved().api_key.trim().is_empty() {
+                    let t0 = Instant::now();
+                    match crate::dictate::fix_command(&cfg, &text, &s.fg.exe, &s.fg.title) {
+                        Ok(f) => {
+                            crate::log::log(&format!("session {}: fixed {} -> {} chars in {:.2}s", s.id, text.chars().count(), f.chars().count(), t0.elapsed().as_secs_f32()));
+                            text = f;
+                        }
+                        Err(e) => crate::log::log(&format!("session {}: fix skipped: {e}", s.id)),
+                    }
+                }
+                ui::emit(&app, json!({ "phase": "caption", "text": &text, "final": true }));
+                run_instruction(&app, s, text)
             }
             Ok(_) => ui::emit_error(&app, "没听清，请再按住说一次"),
             Err(e) => ui::emit_error(&app, &e),

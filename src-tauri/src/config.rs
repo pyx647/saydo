@@ -39,6 +39,8 @@ pub struct Config {
     pub input_hotkey: String,
     /// 语音输入：识别后用一个小模型校正（同音字、专有名词、标点、口头禅）
     pub dict_fix: bool,
+    /// 工作模式（说即办）：识别后也让小模型校正一遍再交给助手（接口 / 模型 / 超时和语音输入共用）。默认开
+    pub work_fix: bool,
     /// 校正模型的接口（OpenAI 兼容）。apiKey 留空时依次借用 openai.apiKey / cloudStt.apiKey
     pub dict_fix_api: ApiCfg,
     /// 校正最多等多久（毫秒），超时就直接用原始识别结果，绝不卡住输入
@@ -121,6 +123,7 @@ impl Default for Config {
             hotkey: if cfg!(target_os = "macos") { "Alt+Space" } else { "Ctrl+Alt+Space" }.into(),
             input_hotkey: String::new(),
             dict_fix: false,
+            work_fix: true,
             dict_fix_api: ApiCfg { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "gpt-6-luna".into() },
             dict_fix_timeout_ms: 3000,
             dict_fix_insecure: false,

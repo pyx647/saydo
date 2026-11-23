@@ -182,13 +182,18 @@ function Dictate({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => v
   return (
     <>
       <HotkeyCard cfg={cfg} patch={patch} only="input" />
-      <Card title="识别后要不要校正" desc="语音识别本身已经比较准。「校正」是识别完再让一个便宜的小模型改一遍同音字、专有名词、标点和口头禅；代价是多等约 0.5～1 秒，并且你说的话会发到你填的模型接口。">
+      <Card title="识别后要不要校正" desc="语音识别本身已经比较准。「校正」是识别完再让一个便宜的小模型改一遍同音字、专有名词、标点和口头禅；代价是多等约 1～2 秒，并且你说的话会发到你填的模型接口。语音输入（听写）和说即办（工作模式）各有一个开关，共用下面的接口和模型。">
         <Seg
           value={cfg.dictFix ? "fix" : "raw"}
           options={[{ v: "raw", label: "不校正（最快，推荐）" }, { v: "fix", label: "小模型校正" }]}
           onChange={(v) => patch({ dictFix: v === "fix" })}
         />
-        {cfg.dictFix && (
+        <div style={{ marginTop: 12 }}>
+          <Row label="工作模式（说即办）的语音也校正" hint="按住说即办键说的话，识别后先校正再交给助手，少一些同音字 / 专有名词的误会；会多等约 1～2 秒。失败或超时就直接用识别原文。需要填好下面的 API Key。默认开。">
+            <Toggle on={cfg.workFix} onChange={(v) => patch({ workFix: v })} />
+          </Row>
+        </div>
+        {(cfg.dictFix || cfg.workFix) && (
           <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 10 }}>
             <Field label="API Key（留空 = 借用「后端 → OpenAI」或云端语音里已经填的）">
               <input className="s-input" type="password" autoComplete="off" value={api2.apiKey} onChange={(e) => patch({ dictFixApi: { ...api2, apiKey: e.target.value } })} placeholder="sk-…" />
@@ -217,7 +222,7 @@ function Dictate({ cfg, patch }: { cfg: Config; patch: (p: Partial<Config>) => v
             <Row label="跳过 HTTPS 证书验证（不安全）" hint="只在日志 / 提示里反复出现「证书不被信任 UnknownIssuer」、而你的网络又确实用代理重签证书时才打开。打开后，同一网络上的人有可能读到你的 API Key 和你说的话。只影响这一个校正请求。">
               <Toggle on={cfg.dictFixInsecure} onChange={(v) => patch({ dictFixInsecure: v })} />
             </Row>
-            <div style={{ fontSize: 12, color: "var(--muted)" }}>没有填 API Key 时，即使选了「校正」也会直接用识别原文。Key 只保存在本机的 SayDo 配置里。</div>
+            <div style={{ fontSize: 12, color: "var(--muted)" }}>没有填 API Key 时，即使开了校正也会直接用识别原文。Key 只保存在本机的 SayDo 配置里。</div>
           </div>
         )}
       </Card>
