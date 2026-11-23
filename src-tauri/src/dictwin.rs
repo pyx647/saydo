@@ -13,8 +13,9 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 /// 窗口大小（逻辑像素）
 const W: f64 = 460.0;
 const H: f64 = 84.0;
-/// 提示条底边离工作区底边的距离（逻辑像素）：比说即办面板（底部正中，贴边 28）高一截，两者不会重叠
-const LIFT: f64 = 150.0;
+/// 窗口底边离工作区底边（任务栏上沿）的距离（逻辑像素）：页面里还有 14 的内边距，提示条实际离任务栏约 14。
+/// 说即办面板正显示在同一位置时，提示条自动抬到面板上方（见 place）
+const LIFT: f64 = 0.0;
 
 /// 最近一次推送的状态：页面是第一次听写时才加载的，加载完主动来取一次，不会错过开头
 static LAST: Mutex<Option<Value>> = Mutex::new(None);
@@ -67,7 +68,18 @@ fn place(w: &WebviewWindow, cursor: (i32, i32)) {
     let wa = m.work_area();
     let (pw, ph) = ((W * scale).round() as i32, (H * scale).round() as i32);
     let x = wa.position.x + (wa.size.width as i32 - pw) / 2;
-    let y = wa.position.y + wa.size.height as i32 - (LIFT * scale).round() as i32 - ph;
+    let mut y = wa.position.y + wa.size.height as i32 - (LIFT * scale).round() as i32 - ph;
+    // 说即办面板正显示且压到这个位置：抬到面板上方，不盖住它
+    if let Some(p) = w.get_webview_window("panel") {
+        if p.is_visible().unwrap_or(false) {
+            if let (Ok(pp), Ok(ps)) = (p.outer_position(), p.outer_size()) {
+                let overlap_x = pp.x < x + pw && pp.x + ps.width as i32 > x;
+                if overlap_x && pp.y < y + ph && pp.y + ps.height as i32 > y {
+                    y = pp.y - ph;
+                }
+            }
+        }
+    }
     let _ = w.set_size(PhysicalSize::new(pw.max(1) as u32, ph.max(1) as u32));
     let _ = w.set_position(PhysicalPosition::new(x, y));
 }
@@ -80,8 +92,20 @@ fn place(w: &WebviewWindow, cursor: (i32, i32)) {
     let wa = m.work_area();
     let (l, t) = (wa.position.x as f64 / k, wa.position.y as f64 / k);
     let (ww, wh) = (wa.size.width as f64 / k, wa.size.height as f64 / k);
+    let x = l + (ww - W) / 2.0;
+    let mut y = t + wh - LIFT - H;
+    if let Some(p) = w.get_webview_window("panel") {
+        if p.is_visible().unwrap_or(false) {
+            if let (Ok(pp), Ok(ps)) = (p.outer_position(), p.outer_size()) {
+                let (px, py, pw, ph) = (pp.x as f64 / k, pp.y as f64 / k, ps.width as f64 / k, ps.height as f64 / k);
+                if px < x + W && px + pw > x && py < y + H && py + ph > y {
+                    y = py - H;
+                }
+            }
+        }
+    }
     let _ = w.set_size(tauri::LogicalSize::new(W, H));
-    let _ = w.set_position(tauri::LogicalPosition::new(l + (ww - W) / 2.0, t + wh - LIFT - H));
+    let _ = w.set_position(tauri::LogicalPosition::new(x, y));
 }
 
 /// 显示提示条（停在光标所在屏幕的底部、说即办面板上方）

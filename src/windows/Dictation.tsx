@@ -29,12 +29,13 @@ export default function Dictation() {
     : s.message || "出错了";
 
   return (
-    <div style={{ height: "100vh", display: "flex", alignItems: "flex-end", justifyContent: "center", padding: 6, boxSizing: "border-box" }}>
+    <div style={{ height: "100vh", display: "flex", alignItems: "flex-end", justifyContent: "center", padding: 14, boxSizing: "border-box" }}>
       <div
         style={{
           display: "flex", alignItems: "center", gap: 10, maxWidth: "100%", padding: "10px 16px", borderRadius: 18,
           background: "rgba(22,21,31,0.94)", border: `1px solid ${err ? "rgba(248,113,113,0.55)" : "rgba(169,139,255,0.35)"}`,
-          boxShadow: "0 6px 24px rgba(0,0,0,0.35)", color: err ? "#fca5a5" : "#ecebf5", fontSize: 14, lineHeight: 1.4,
+          // 阴影必须完全落在窗口内（外圈 padding 14 ≥ 偏移 2 + 模糊 10），否则被窗口边缘截成方的
+          boxShadow: "0 2px 10px rgba(0,0,0,0.30)", color: err ? "#fca5a5" : "#ecebf5", fontSize: 14, lineHeight: 1.4,
         }}
       >
         {err ? <AlertTriangle size={16} style={{ flex: "none" }} />
