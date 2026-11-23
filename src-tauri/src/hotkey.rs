@@ -1,4 +1,4 @@
-//! 全局"按住说话"热键：键盘组合键（如 "Ctrl+Alt+Space"）或鼠标侧键（"Mouse:XButton1/2"）。
+//! 全局"按住说话"热键：键盘组合键（如 "Ctrl+Alt+Space"）、单个键（"F9"、"Hangul"）、单个修饰键（"RAlt" 右 Alt、"RCtrl" 等，仅 Windows）或鼠标侧键（"Mouse:XButton1/2"）。
 //! Windows：WH_KEYBOARD_LL / WH_MOUSE_LL 底层钩子，装在主线程（复用 Tauri 主事件循环的消息泵）。
 //! macOS：CGEventTap，跑在专门的线程里（需要「辅助功能」权限）；macOS 键码先换算成 Windows 的 VK 码，
 //!        之后的判定逻辑（key_logic / mouse_logic）两边共用。配置里的 "Win" 在 macOS 上写作 "Cmd"，"Alt" 就是 Option。
@@ -17,6 +17,8 @@ use tauri::AppHandle;
 enum Spec {
     Mouse(u16),
     Keyboard { ctrl: bool, alt: bool, shift: bool, win: bool, vk: u32 },
+    /// 单独一个修饰键（分左右，如右 Alt = 0xA5）：按住它、且没按别的修饰键时触发；这个键本身会被吞掉（不让前台程序收到，免得 Alt 单击激活菜单栏）
+    Modifier(u32),
 }
 
 /// 一个热键槽：配置 + 是否正按着 + 主键是否按着。0 = 说即办（Agent），1 = 语音输入（听写）
@@ -47,6 +49,8 @@ static MOD_ALT: AtomicBool = AtomicBool::new(false);
 static MOD_SHIFT: AtomicBool = AtomicBool::new(false);
 static MOD_WIN: AtomicBool = AtomicBool::new(false);
 static PAUSED: AtomicBool = AtomicBool::new(false);
+/// 录入热键时：刚按下、还没松开的那个"单独修饰键"（松开时若期间没按别的键，就把它本身录成热键）；u32::MAX = 已经是组合键，不录单键
+static REC_PENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// 录入热键的结果通道：Ok = 录到的热键，Err = 给用户看的原因（比如"这个键不能用作热键"）
 type RecordTx = std::sync::mpsc::Sender<Result<String, String>>;
@@ -61,7 +65,39 @@ static KB_HOOK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize:
 #[cfg(windows)]
 static MOUSE_HOOK: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-const UNSUPPORTED_KEY_MSG: &str = "这个键不能用作热键，请换一个（字母、数字、F1–F20、空格、方向键、常用符号都可以，Esc 留给取消用）";
+const UNSUPPORTED_KEY_MSG: &str = "Esc 留给取消用，不能当热键，请换一个键";
+
+/// 修饰键（分左右）的名字：Windows 低级钩子给的是具体的左 / 右键码
+fn mod_vk_name(vk: u32) -> Option<&'static str> {
+    Some(match vk {
+        0xA0 => "LShift",
+        0xA1 => "RShift",
+        0xA2 => "LCtrl",
+        0xA3 => "RCtrl",
+        0xA4 => "LAlt",
+        0xA5 => "RAlt",
+        0x5B => "LWin",
+        0x5C => "RWin",
+        _ => return None,
+    })
+}
+fn mod_name_vk(name: &str) -> Option<u32> {
+    (0u32..=0xFF).find(|vk| mod_vk_name(*vk) == Some(name))
+}
+/// 修饰键所属的组：0 Ctrl / 1 Alt / 2 Shift / 3 Win
+fn mod_group(vk: u32) -> usize {
+    match vk {
+        0xA2 | 0xA3 | 0x11 => 0,
+        0xA4 | 0xA5 | 0x12 => 1,
+        0xA0 | 0xA1 | 0x10 => 2,
+        _ => 3,
+    }
+}
+/// 除了 vk 自己这一组，还有没有别的修饰键按着
+fn other_mods_held(vk: u32) -> bool {
+    let g = mod_group(vk);
+    [&MOD_CTRL, &MOD_ALT, &MOD_SHIFT, &MOD_WIN].iter().enumerate().any(|(k, f)| k != g && f.load(Ordering::Relaxed))
+}
 
 fn vk_to_name(vk: u32) -> Option<String> {
     Some(match vk {
@@ -91,6 +127,13 @@ fn vk_to_name(vk: u32) -> Option<String> {
         0xDD => "]".into(),
         0xDE => "'".into(),
         0x70..=0x87 => format!("F{}", vk - 0x70 + 1),
+        0x15 => "Hangul".into(), // 韩文键盘上的右 Alt（한/영）
+        0x19 => "Hanja".into(),  // 韩文键盘上的右 Ctrl（한자）
+        0x2D => "Insert".into(),
+        0x13 => "Pause".into(),
+        0x14 => "CapsLock".into(),
+        0x91 => "ScrollLock".into(),
+        0x5D => "Apps".into(),
         _ => return None,
     })
 }
@@ -121,6 +164,18 @@ fn name_to_vk(name: &str) -> Option<u32> {
         "\\" => Some(0xDC),
         "]" => Some(0xDD),
         "'" => Some(0xDE),
+        "Hangul" => Some(0x15),
+        "Hanja" => Some(0x19),
+        "Insert" => Some(0x2D),
+        "Pause" => Some(0x13),
+        "CapsLock" => Some(0x14),
+        "ScrollLock" => Some(0x91),
+        "Apps" => Some(0x5D),
+        // 没有名字的键存成 "VK<十进制键码>"；Esc 留给取消，不行
+        s if s.starts_with("VK") => {
+            let n: u32 = s[2..].parse().ok()?;
+            ((0x08..=0xFE).contains(&n) && n != 0x1B && !is_modifier_vk(n)).then_some(n)
+        }
         s if s.len() == 1 => {
             let c = s.chars().next()?.to_ascii_uppercase();
             c.is_ascii_alphanumeric().then_some(c as u32)
@@ -148,6 +203,11 @@ fn parse_spec(s: &str) -> Option<Spec> {
             "XButton2" => Some(Spec::Mouse(2)),
             _ => None,
         };
+    }
+    if !s.contains('+') {
+        if let Some(vk) = mod_name_vk(s) {
+            return Some(Spec::Modifier(vk));
+        }
     }
     let parts: Vec<&str> = s.split('+').collect();
     let (mods, key) = parts.split_at(parts.len() - 1);
@@ -286,13 +346,28 @@ fn key_logic(vk: u32, down: bool) -> bool {
 
     let recording = record_cell().lock().ok().and_then(|g| g.clone());
     if let Some(tx) = recording {
-        if down && !is_modifier_vk(vk) {
+        if is_modifier_vk(vk) {
+            if down {
+                // 刚按下一个修饰键：身边没有别的修饰键，就先记着它——松开时若期间没按别的键，它本身就是热键（如右 Alt）
+                let n = [&MOD_CTRL, &MOD_ALT, &MOD_SHIFT, &MOD_WIN].iter().filter(|f| f.load(Ordering::Relaxed)).count();
+                REC_PENDING.store(if n == 1 && mod_vk_name(vk).is_some() { vk } else { u32::MAX }, Ordering::Relaxed);
+            } else if REC_PENDING.swap(0, Ordering::Relaxed) == vk {
+                if let (Some(name), Ok(mut g)) = (mod_vk_name(vk), record_cell().lock()) {
+                    *g = None;
+                    crate::log::log(&format!("hotkey: recorded {name}"));
+                    let _ = tx.send(Ok(name.to_string()));
+                }
+            }
+            return false; // 修饰键本身照常放行（录入时不吞，否则系统里的 Alt 会卡住）
+        }
+        if down {
+            REC_PENDING.store(0, Ordering::Relaxed);
             if let Ok(mut g) = record_cell().lock() {
                 *g = None;
             }
-            // 没有名字的键（比如 Esc）存下来会变成解析不了的 "VK27"，热键就废了：当场拒绝并告诉用户
-            if vk_to_name(vk).is_none() {
-                crate::log::log(&format!("hotkey: record rejected, unsupported vk={vk:#x}"));
+            // Esc 留给取消，不能当热键
+            if vk == 0x1B {
+                crate::log::log("hotkey: record rejected, Esc");
                 let _ = tx.send(Err(UNSUPPORTED_KEY_MSG.to_string()));
                 return true;
             }
@@ -305,7 +380,29 @@ fn key_logic(vk: u32, down: bool) -> bool {
     }
     let mut swallow_any = false;
     for i in 0..SLOTS.len() {
-        let Some(Spec::Keyboard { ctrl, alt, shift, win, vk: target }) = SLOTS[i].spec() else { continue };
+        let spec = SLOTS[i].spec();
+        // 单独一个修饰键（右 Alt 等）：按住它、没按别的修饰键 = 按下；这个键的按下 / 松开都吞掉
+        if let Some(Spec::Modifier(target)) = spec {
+            if vk != target {
+                continue;
+            }
+            let was_held = SLOTS[i].held.load(Ordering::SeqCst);
+            if down {
+                if was_held {
+                    swallow_any = true; // 按住期间的自动连发
+                } else if !other_mods_held(target) {
+                    SLOTS[i].held.store(true, Ordering::SeqCst);
+                    fire_down(i);
+                    swallow_any |= SLOTS[i].held.load(Ordering::SeqCst); // 暂停 / 被另一个热键占着时 fire_down 会放弃，那就别吞
+                }
+            } else if was_held {
+                SLOTS[i].held.store(false, Ordering::SeqCst);
+                fire_up(i);
+                swallow_any = true;
+            }
+            continue;
+        }
+        let Some(Spec::Keyboard { ctrl, alt, shift, win, vk: target }) = spec else { continue };
         let mods_ok = MOD_CTRL.load(Ordering::Relaxed) == ctrl
             && MOD_ALT.load(Ordering::Relaxed) == alt
             && MOD_SHIFT.load(Ordering::Relaxed) == shift
@@ -594,6 +691,11 @@ mod tests {
         assert_eq!(parse_spec("Ctrl+Shift+Left"), Some(Spec::Keyboard { ctrl: true, alt: false, shift: true, win: false, vk: 0x25 }));
         assert_eq!(parse_spec("Cmd+\\"), Some(Spec::Keyboard { ctrl: false, alt: false, shift: false, win: true, vk: 0xDC }));
         assert_eq!(parse_spec("Mouse:XButton1"), Some(Spec::Mouse(1)));
+        assert_eq!(parse_spec("RAlt"), Some(Spec::Modifier(0xA5)));
+        assert_eq!(parse_spec("LCtrl"), Some(Spec::Modifier(0xA2)));
+        assert_eq!(parse_spec("Hangul"), Some(Spec::Keyboard { ctrl: false, alt: false, shift: false, win: false, vk: 0x15 }));
+        assert_eq!(parse_spec("VK44"), Some(Spec::Keyboard { ctrl: false, alt: false, shift: false, win: false, vk: 44 }));
+        assert_eq!(parse_spec("Alt"), None);
         // 解析不了的名字（以前录入 Esc 会存成 "VK27"）不能当成有效热键
         assert_eq!(parse_spec("Alt+VK27"), None);
     }

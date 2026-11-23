@@ -100,7 +100,14 @@ function Seg<T extends string>({ value, options, onChange }: { value: T; options
 const IS_MAC = typeof navigator !== "undefined" && /Mac/i.test(navigator.userAgent);
 const MAC_KEYS: Record<string, string> = { Ctrl: "⌃ Control", Alt: "⌥ Option", Shift: "⇧ Shift", Cmd: "⌘ Command", Win: "⌘ Command" };
 
+const KEY_NAMES: Record<string, string> = {
+  LCtrl: "左 Ctrl", RCtrl: "右 Ctrl", LAlt: "左 Alt", RAlt: "右 Alt", LShift: "左 Shift", RShift: "右 Shift", LWin: "左 Win", RWin: "右 Win",
+  Hangul: "한/영 键（韩文键盘的右 Alt）", Hanja: "한자 键（韩文键盘的右 Ctrl）", CapsLock: "Caps Lock", ScrollLock: "Scroll Lock",
+};
+
 function hotkeyParts(spec: string): string[] {
+  if (KEY_NAMES[spec]) return [KEY_NAMES[spec]];
+  if (/^VK\d+$/.test(spec)) return [`按键 ${spec}`];
   if (spec === "Mouse:XButton1") return ["鼠标侧键 1（后退键）"];
   if (spec === "Mouse:XButton2") return ["鼠标侧键 2（前进键）"];
   const parts = spec.split("+");
@@ -143,7 +150,7 @@ function HotkeyRow({ title, hint, value, onSet, allowOff }: { title: string; hin
       <div style={{ fontSize: 12, color: "var(--muted)", margin: "2px 0 8px" }}>{hint}</div>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         {rec ? (
-          <span className="keycap" style={{ borderColor: "var(--accent)", color: "var(--accent)" }}><Loader2 size={14} className="spin" style={{ marginRight: 6 }} />请按下新的组合键或鼠标侧键…</span>
+          <span className="keycap" style={{ borderColor: "var(--accent)", color: "var(--accent)" }}><Loader2 size={14} className="spin" style={{ marginRight: 6 }} />请按下新的键（单个键、组合键或鼠标侧键都行）…</span>
         ) : value ? (
           hotkeyParts(value).map((k, i) => (
             <span key={i} style={{ display: "contents" }}>
@@ -157,6 +164,7 @@ function HotkeyRow({ title, hint, value, onSet, allowOff }: { title: string; hin
         <button className="s-btn" onClick={record} disabled={rec} style={{ marginLeft: "auto" }}><Keyboard size={14} /> 重新录制（键盘键 / 鼠标侧键）</button>
         <button className="s-btn" onClick={() => onSet("Mouse:XButton1")}><MousePointerClick size={14} /> 侧键 1</button>
         <button className="s-btn" onClick={() => onSet("Mouse:XButton2")}><MousePointerClick size={14} /> 侧键 2</button>
+        {!IS_MAC && <button className="s-btn" onClick={() => onSet("RAlt")}><Keyboard size={14} /> 右 Alt</button>}
         {allowOff && <button className="s-btn" onClick={() => onSet("")}>关闭</button>}
       </div>
       {err && <div style={{ color: "var(--danger)", fontSize: 12.5, marginTop: 6 }}>{err}</div>}
@@ -167,7 +175,7 @@ function HotkeyRow({ title, hint, value, onSet, allowOff }: { title: string; hin
 function HotkeyCard({ cfg, patch, only }: { cfg: Config; patch: (p: Partial<Config>) => void; only?: "input" }) {
   const { setAgent, setInput, note } = useHotkeys(cfg, patch);
   return (
-    <Card title={only ? "语音输入快捷键" : "快捷键"} desc={only ? "按住说话，松开后，识别出的文字会直接打到光标所在的输入框里（任何程序都行）。可以用键盘组合键，也可以用鼠标侧键。" : "两个键都可以改成任意键盘组合键或鼠标侧键（后退 / 前进键）。侧键最顺手，不会和任何程序的快捷键冲突。轻点一下（不到 0.3 秒）= 弹出文字输入框。"}>
+    <Card title={only ? "语音输入快捷键" : "快捷键"} desc={only ? "按住说话，松开后，识别出的文字会直接打到光标所在的输入框里（任何程序都行）。可以用单个键（右 Alt、F9 …）、组合键，也可以用鼠标侧键。" : "两个键都可以改成单个键（右 Alt、F9 …）、键盘组合键或鼠标侧键（后退 / 前进键）。侧键最顺手，不会和任何程序的快捷键冲突。轻点一下（不到 0.3 秒）= 弹出文字输入框。"}>
       {!only && (
         <HotkeyRow title="说即办（Agent）" hint="选中文件或文字 → 按住说要做什么 → 松开执行。" value={cfg.hotkey} onSet={setAgent} />
       )}
