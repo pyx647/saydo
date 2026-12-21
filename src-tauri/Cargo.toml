@@ -2,7 +2,8 @@
 name = "saydo"
 version = "0.1.0"
 description = "SayDo — 选中 + 按住热键 + 说话，桌面快捷 Agent"
-authors = ["you"]
+authors = ["pyx647"]
+license = "MIT"
 edition = "2021"
 
 [lib]
