@@ -14,7 +14,7 @@
 
 ## 启动
 
-**主力版本是 Rust / Tauri**（单个 exe，内存小、启动快）。这台电脑的 Smart App Control 会拦截本机新编译的程序，所以**在 GitHub Actions 上编译**，下载产物使用：
+**主力版本是 Rust / Tauri**（单个 exe，内存小、启动快）。可以本地 `pnpm tauri build` 编译；如果 Windows 开启了 Smart App Control（会拦截本地新编译的程序），可以**在 GitHub Actions 上编译**，下载产物使用：
 
 ```powershell
 gh run download <run-id> --repo pyx647/saydo -n SayDo-windows -D build   # 得到 saydo.exe 和 NSIS 安装包
@@ -62,7 +62,7 @@ xattr -cr /Applications/SayDo.app
 - 配置、语音模型、截图在 `~/Library/Application Support/com.user.saydo/`。
 - 从访达启动的程序拿不到终端的 PATH，SayDo 启动时会向登录 shell 要一次完整 PATH 来找 `claude` / `codex` / `agy`；仍找不到就在 设置 → 后端 里填完整路径。
 
-## 速度与内存（本机实测）
+## 速度与内存（实测参考值）
 
 | 项 | 数值 |
 |---|---|
@@ -84,7 +84,7 @@ xattr -cr /Applications/SayDo.app
 
 ## 为什么主力是 Code CLI
 
-你的 Google 全家桶（Gmail / Drive / Sheets / 日历）、各种 MCP、几百个 Skills 都已配在 Claude Code / Codex / agy 里，SayDo 只负责"抓上下文 + 听你说话 + 弹窗"，**原样继承**这一切（已实测 `claude -p` 加载 Gmail/Drive/Sheets 连接器 + 622 个 Skill，`codex exec` 加载 12 个 MCP + 592 个 Skill）。
+你的 Google 全家桶（Gmail / Drive / Sheets / 日历）、各种 MCP、几百个 Skills 都已配在 Claude Code / Codex / agy 里，SayDo 只负责"抓上下文 + 听你说话 + 弹窗"，**原样继承**这一切（已实测 `claude -p` 能加载已配置的连接器和全部 Skills，`codex exec` 能加载已配置的 MCP 和 Skills）。
 
 | 后端 | 定位 | MCP / Skills | 逐项审批 | 响应 |
 |---|---|---|---|---|
@@ -106,6 +106,16 @@ xattr -cr /Applications/SayDo.app
 - **内置 MCP 服务器**（`saydo`）：`pick_folder / confirm / ask_user / screenshot / get_context / approve`，Claude / Codex 自动挂载。
 - 本地离线语音（SenseVoice，中英日韩粤混说）、历史记录、托盘、开机自启、暂停热键、可选常驻偏好提示词。
 
+## 安全与风险
+
+SayDo 会把你的语音指令交给 Claude Code / Codex / agy 这类 Agent 执行，它们能读写文件、运行命令、调用你已登录的服务（邮件、网盘、日历等）。使用前请了解：
+
+- **指令可能被误解**：语音识别出错或指令含糊时，Agent 可能操作错文件或发出错误内容。建议使用默认的「平衡」或「谨慎」审批档。
+- **「全自动」档和 Codex「整机权限」不会逐项确认**：删除文件、推送代码、发邮件等会直接执行，只在你清楚后果时开启。
+- **截图与选区会发给后端**：按下热键时会截取当前屏幕、读取选中的文字和文件，任务需要时这些内容会发给你选择的后端（本地 CLI 或 OpenAI 兼容接口）。注意屏幕上的敏感信息。截图只存在本机应用数据目录，保留最近 12 张。
+- **API Key 只保存在本机配置文件里**，不在本仓库中；不要把应用数据目录提交或分享到公开位置。
+- 本项目以 MIT 许可证「按原样」提供，不附带任何担保。
+
 ## 架构
 
 ```
@@ -117,7 +127,7 @@ xattr -cr /Applications/SayDo.app
    mcp_stdio.py ◀─stdio─ Claude Code / Codex ──HTTP(127.0.0.1,桥令牌)─▶ server.py /call ─▶ tools.py ─▶ ui.ask() 弹窗
 ```
 
-全部是 Python + `ctypes` 直接调 Windows API，**不在本机编译任何可执行文件**（这台机器的 Smart App Control 会拦截新编译的 exe，所以原 Rust/Tauri 版没法编译，保留在 `src-tauri/` 未动）。
+全部是 Python + `ctypes` 直接调 Windows API，**不需要在本地编译任何可执行文件**（适合开启了 Smart App Control、会拦截新编译 exe 的 Windows）。
 
 ## 开发 / 测试
 
